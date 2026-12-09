@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import {
   getGlobalConfigPath,
   getPresetProfiles,
@@ -394,6 +395,66 @@ describe("doctor and init", () => {
     expect(doctor[0]?.message).toContain("1 preset, 1 profile");
   });
 
+  test("doctor reports unselected or dangling activePreset and checks nicobailon bare ids per profile", async () => {
+    const nicobailon = {
+      name: "subagent",
+      parameters: {
+        type: "object",
+        properties: Object.fromEntries(
+          ["agent", "task", "workflow", "action", "options", "model"].map((prop) => [prop, { type: "string" }]),
+        ),
+      },
+    };
+    const host = createHostHarness({ tools: [nicobailon] });
+    const cwd = makeTempDir();
+    writeGlobal(cwd, {
+      presets: {
+        exact: [{ main: "openai/gpt-6", subagents: "gpt-x" }],
+        glob: [{ main: "openai/*", subagents: "gpt-x" }],
+        catchAll: [{ main: "*", subagents: "gpt-x" }],
+      },
+    });
+    const ctx = {
+      cwd,
+      model: { provider: "google", id: "gpt-6" },
+      modelRegistry: {
+        getAvailable: () => [
+          { provider: "openai", id: "gpt-x" },
+          { provider: "anthropic", id: "gpt-x" },
+        ],
+      },
+    };
+    const unselected = await host.runCommand("doctor", ctx);
+    expect(unselected[0]?.level).toBe("warning");
+    expect(unselected[0]?.message).toContain("No active preset is selected");
+    expect(unselected[0]?.message).toContain('Preset "catchAll" selector "gpt-x" is not accepted');
+    expect(unselected[0]?.message).not.toContain('Preset "exact" selector "gpt-x"');
+    expect(unselected[0]?.message).not.toContain('Preset "glob" selector "gpt-x"');
+
+    writeGlobal(cwd, {
+      activePreset: "missing",
+      presets: { daily: [{ main: "openai/gpt-6", subagents: "openai/mini" }] },
+    });
+    const dangling = await host.runCommand("doctor", modelCtx(cwd));
+    expect(dangling[0]?.message).toContain('Active preset "missing" does not exist');
+  });
+
+  test("doctor skips session override checks on a broken config and reports missing overrides on valid configs", async () => {
+    const host = createHostHarness();
+    const cwd = makeTempDir();
+    writeGlobal(cwd, { activePreset: "daily", presets: { daily: [], temp: [] } });
+    await host.runCommand("use-session temp", modelCtx(cwd));
+
+    writeGlobal(cwd, { activePreset: "daily", presets: { daily: [] } });
+    const missingOverride = await host.runCommand("doctor", modelCtx(cwd));
+    expect(missingOverride[0]?.message).toContain('Session preset "temp" does not exist');
+
+    writeFileSync(getGlobalConfigPath(cwd), "{ broken");
+    const broken = await host.runCommand("doctor", modelCtx(cwd));
+    expect(broken[0]?.message).toContain("Could not parse config file");
+    expect(broken[0]?.message).not.toContain('Session preset "temp" does not exist');
+  });
+
   test("init creates a starter preset and refuses to overwrite", async () => {
     const host = createHostHarness();
     const cwd = makeTempDir();
@@ -518,7 +579,14 @@ describe("completion", () => {
     );
     expect(complete("bogus --")).toBeNull();
     expect(complete("add --bogus ")).toBeNull();
+    expect(complete("add --help ")).toBeNull();
+    expect(complete("move -h ")).toBeNull();
     expect(complete('add "" ')).toBeNull();
+    expect(complete('add "   " ')).toBeNull();
+    expect(complete("move missing/model ")).toBeNull();
+    expect(complete("move OPENAI/GPT-6 ")?.find((item) => item.label === "top")?.value).toBe(
+      "move openai/gpt-6 top",
+    );
     expect(complete("set openai/gpt-6 --nope ")).toBeNull();
   });
 
@@ -842,6 +910,17 @@ describe("routing hooks", () => {
     expect(presetNames(readGlobal(cwd))).toEqual(["daily"]);
   });
 
+  test("status reports a broken config parse error", async () => {
+    const host = createHostHarness();
+    const cwd = makeTempDir();
+    const target = getGlobalConfigPath(cwd);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, "{ broken json");
+    const status = await host.runCommand("status", modelCtx(cwd));
+    expect(status[0]?.message).toContain("Could not parse config file");
+    expect(status[0]?.message).not.toContain("No active preset is selected");
+  });
+
   test("use-session validates the preset and reports available names", async () => {
     const host = createHostHarness();
     const cwd = makeTempDir();
@@ -866,14 +945,6 @@ describe("routing hooks", () => {
     await host.runCommand("status", ctx);
     await host.runCommand("preset use focus", ctx);
     expect(statuses.at(-1)?.text).toBe("active: focus");
-  });
-
-  test("init refuses an existing file", async () => {
-    const host = createHostHarness();
-    const cwd = makeTempDir();
-    writeGlobal(cwd, { profiles: [] });
-    const result = await host.runCommand("init", modelCtx(cwd));
-    expect(result[0]?.message).toContain("Config already exists");
   });
 
   test("projectActiveProfiles keeps disk and session selection separate", () => {

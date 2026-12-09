@@ -200,7 +200,19 @@ const EMPTY_CONFIG: ModelSyncConfig = { profiles: [] };
 const INVALID_CONFIG: ModelSyncConfig = { presets: Object.create(null) as PresetMap };
 
 export function readLayer(path: string): LayerRead {
-  return readLayerWithStat(path, statFile(path) ?? null);
+  let stat: FileStat | undefined;
+  try {
+    stat = statFile(path);
+  } catch (err) {
+    layerCache.delete(path);
+    return {
+      config: INVALID_CONFIG,
+      error: `Could not inspect config file (${path}): ${err instanceof Error ? err.message : String(err)}`,
+      exists: true,
+      warnings: [],
+    };
+  }
+  return readLayerWithStat(path, stat ?? null);
 }
 
 function readLayerWithStat(path: string, stat: FileStat | null): LayerRead {
@@ -220,18 +232,31 @@ function readLayerWithStat(path: string, stat: FileStat | null): LayerRead {
     layerCache.set(path, cached);
     return { config: cached.config, error: cached.error, exists: true, warnings: cached.warnings };
   }
+  let rawText: string;
+  try {
+    rawText = readFileSync(path, "utf8");
+  } catch (err) {
+    layerCache.delete(path);
+    return {
+      config: INVALID_CONFIG,
+      error: `Could not read config file (${path}): ${err instanceof Error ? err.message : String(err)}`,
+      exists: true,
+      warnings: [],
+    };
+  }
   let config: ModelSyncConfig = INVALID_CONFIG;
   let error: string | null = null;
   let warnings: string[] = [];
   try {
-    const parsed = parseConfig(JSON.parse(readFileSync(path, "utf8")) as unknown);
+    const parsed = parseConfig(JSON.parse(rawText) as unknown);
     config = parsed.config;
     warnings = parsed.warnings;
     error = parsed.error ? `Invalid config file (${path}): ${parsed.error}` : null;
   } catch (err) {
     error = `Could not parse config file (${path}): ${err instanceof Error ? err.message : String(err)}`;
   }
-  if (!layerCache.has(path) && layerCache.size >= 64) {
+  layerCache.delete(path);
+  if (layerCache.size >= 64) {
     const oldest = layerCache.keys().next().value;
     if (oldest !== undefined) layerCache.delete(oldest);
   }
@@ -244,7 +269,7 @@ function readLayerWithStat(path: string, stat: FileStat | null): LayerRead {
 export function readConfig(cwd: string, selection?: SessionSelection): EffectiveConfig {
   try {
     const { path, stat } = resolveActiveLayerWithStat(cwd);
-    const layer = readLayerWithStat(path, stat !== undefined ? stat : statFile(path) ?? null);
+    const layer = stat !== undefined ? readLayerWithStat(path, stat) : readLayer(path);
     if (layer.error) return { profiles: [], warning: layer.error };
     return projectActiveProfiles(layer.config, selection);
   } catch {
@@ -624,11 +649,8 @@ function parseConfig(raw: unknown): ParsedConfig {
     if (Object.keys(record).length === 0) {
       return { config: { profiles: [] }, error: null, warnings: [] };
     }
-    const unknown = Object.keys(record).filter(
-      (key) => key !== "profiles" && key !== "presets" && key !== "activePreset",
-    );
-    const suffix = unknown.length > 0 ? ` Unknown keys: ${unknown.join(", ")}.` : "";
-    return invalidConfig(`Config must define "profiles" or "presets".${suffix}`);
+    const unknown = Object.keys(record);
+    return invalidConfig(`Config must define "profiles" or "presets". Unknown keys: ${unknown.join(", ")}.`);
   }
   const rawProfiles = record.profiles;
   if (!Array.isArray(rawProfiles)) {

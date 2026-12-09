@@ -153,7 +153,6 @@ export function handleBeforeSubagentSpawn(
       agent: agentName,
       main: profile.main,
       selector,
-      model: selector,
       outcome: "routed",
     });
     return {
@@ -317,7 +316,6 @@ export function handleToolCall(
         agent: slot.agentName,
         main: profile.main,
         selector,
-        model: spec.base,
         adapter: selection.adapter.id,
         outcome: "routed",
       });

@@ -70,6 +70,7 @@ interface CompletionContext {
   useProject: boolean;
   /** An unquoted option the command parser rejects; --project/--help/-h are allowed. */
   unknownOption: boolean;
+  hasHelpFlag: boolean;
   /** A completed blank argument (""), which every subcommand rejects. */
   blankToken: boolean;
 }
@@ -142,8 +143,13 @@ function parseCompletionContext(argumentPrefix: string): CompletionContext | nul
       token.value !== "--help" &&
       token.value !== "-h",
   );
+  const hasHelpFlag = tokens.some(
+    (token) => !token.quoted && (token.value === "--help" || token.value === "-h"),
+  );
   // A popped blank token is always a closed "" pair, and every subcommand rejects it.
-  const blankToken = tokens.some((token) => token.value === "") || (currentQuoted && current === "");
+  const blankToken =
+    tokens.some((token) => token.value.trim() === "") ||
+    (currentQuoted && current.trim() === "");
   return {
     current,
     currentQuoted,
@@ -152,6 +158,7 @@ function parseCompletionContext(argumentPrefix: string): CompletionContext | nul
     projectFlagInTokens,
     useProject,
     unknownOption,
+    hasHelpFlag,
     blankToken,
   };
 }
@@ -253,7 +260,8 @@ function modelCompletionItems(
   const needle = prefix.toLowerCase();
   const items: ArgumentCompletion[] = [];
   for (const id of state.availableModels) {
-    if (!id.toLowerCase().startsWith(needle) || items.length >= 30) continue;
+    if (items.length >= 30) break;
+    if (!id.toLowerCase().startsWith(needle)) continue;
     const quoted = quoteArg(id);
     if (quoted === undefined) continue;
     items.push({
@@ -309,7 +317,9 @@ function profileCompletionItems(
   if (sub === "move" && rest.length === 1) {
     const raw = rest[0];
     if (!raw) return null;
-    const main = quoteArg(raw);
+    const profile = effective.profiles.find((item) => item.main.toLowerCase() === raw.toLowerCase());
+    if (!profile) return null;
+    const main = quoteArg(profile.main);
     if (main === undefined) return null;
     const items = Object.entries(POSITION_DESCRIPTIONS)
       .filter(([position]) => position.startsWith(current))
@@ -363,9 +373,7 @@ function showAgentCompletionItems(
   if (!layer.exists || layer.error) return null;
   const effective = projectActiveProfiles(layer.config, sessionSelection(state));
   if (effective.warning || !effective.activePreset) return null;
-  const profile = selectorRefs(parsed)
-    .map((ref) => findProfile(effective, ref))
-    .find((hit) => hit !== undefined);
+  const profile = findProfile(effective, selectorRefs(parsed)[0]);
   if (!profile) return null;
   const subagents = profile.subagents;
   const agents = typeof subagents === "string" ? ["*"] : Object.keys(subagents);
@@ -400,7 +408,7 @@ export function modelSyncArgumentCompletions(
     const context = parseCompletionContext(argumentPrefix);
     if (!context) return null;
     const { current, beforeCurrent, commandTokens, projectFlagInTokens } = context;
-    if (context.unknownOption || context.blankToken) return null;
+    if (context.unknownOption || context.blankToken || context.hasHelpFlag) return null;
     if (current.startsWith("-") && !context.currentQuoted) {
       if (projectFlagInTokens || !"--project".startsWith(current)) return null;
       const [flagSub, flagAction] = commandTokens;

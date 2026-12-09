@@ -97,18 +97,20 @@ export interface ParsedSelector {
 
 // ── model shapes ─────────────────────────────────────────────────
 
-export function modelId(model: unknown): string | undefined {
+function modelId(model: unknown): string | undefined {
   if (!model || typeof model !== "object") return undefined;
-  if ("id" in model && typeof model.id === "string") return model.id.trim();
-  if ("modelId" in model && typeof model.modelId === "string") return model.modelId.trim();
-  if ("model" in model && typeof model.model === "string") return model.model.trim();
+  if ("id" in model && typeof model.id === "string" && model.id.trim()) return model.id.trim();
+  if ("modelId" in model && typeof model.modelId === "string" && model.modelId.trim()) return model.modelId.trim();
+  if ("model" in model && typeof model.model === "string" && model.model.trim()) return model.model.trim();
   return undefined;
 }
 
-export function modelProvider(model: unknown): string {
+function modelProvider(model: unknown): string {
   if (!model || typeof model !== "object") return "";
-  if ("provider" in model && typeof model.provider === "string") return model.provider.trim();
-  if ("providerId" in model && typeof model.providerId === "string") return model.providerId.trim();
+  if ("provider" in model && typeof model.provider === "string" && model.provider.trim()) return model.provider.trim();
+  if ("providerId" in model && typeof model.providerId === "string" && model.providerId.trim()) {
+    return model.providerId.trim();
+  }
   return "";
 }
 
@@ -158,7 +160,6 @@ export function parseSelector(selector: string): ParsedSelector | undefined {
     thinking = base.slice(colon + 1);
     base = base.slice(0, colon);
   }
-  if (!base) return undefined;
   if (base.includes("*")) {
     return { raw, base, ...(thinking === undefined ? {} : { thinking }), kind: "glob", id: base };
   }
@@ -230,7 +231,7 @@ function entryAvailable(registry: ModelRegistryFacade, entry: unknown): boolean 
 }
 
 /** Scan the snapshot, comparing the raw id before reading the provider (avoids per-entry refs). */
-export function hasRegistryModel(
+function hasRegistryModel(
   registry: ModelRegistryFacade,
   snapshot: RegistrySnapshot,
   provider: string | undefined,
@@ -412,7 +413,7 @@ export function bareSelectorUnique(
     if (modelId(entry) === parsed.base) providers.add(modelProvider(entry));
   }
   if (providers.size === 0) return undefined;
-  if (modelRef && providers.has(modelRef.provider)) return true;
+  if (modelRef?.provider && providers.has(modelRef.provider)) return true;
   return providers.size === 1;
 }
 
@@ -439,13 +440,17 @@ export function installedAdapters(
   tools: readonly ToolInfoLike[] | undefined,
 ): SubagentAdapter[] | undefined {
   if (!tools) return undefined;
+  const propsByInfo = new Map<ToolInfoLike, Set<string>>();
   return ADAPTERS.filter((adapter) =>
-    tools.some(
-      (info) =>
-        typeof info.name === "string" &&
-        adapter.toolNames.includes(info.name) &&
-        matchesSchema(adapter, schemaProps(info)),
-    ),
+    tools.some((info) => {
+      if (typeof info.name !== "string" || !adapter.toolNames.includes(info.name)) return false;
+      let props = propsByInfo.get(info);
+      if (!props) {
+        props = schemaProps(info);
+        propsByInfo.set(info, props);
+      }
+      return matchesSchema(adapter, props);
+    }),
   );
 }
 
