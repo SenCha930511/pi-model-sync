@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -177,15 +177,21 @@ describe("parsing, projection, cloning, and atomic writes", () => {
     // Raw JSON preserves "__proto__" as an own key in the parsed object.
     writeFileSync(
       warnFile,
-      '{"profiles":["not-an-obj",{"main":" ","subagents":"x"},{"main":"a","subagents":{"":"x","valid":"y"}},{"main":"b","subagents":{"__proto__":"proto-model","*":"default-model"}}]}',
+      '{"profiles":["not-an-obj",{"main":" ","subagents":"x"},{"main":"a","subagents":"   "},{"main":"b","subagents":{"onlyBad":123}},{"main":"c","subagents":42},{"main":"d","subagents":{"":"x","valid":"y"},"agentMatch":"loose"},{"main":"e","subagents":{"__proto__":"proto-model","*":"default-model"}}]}',
     );
     const warnRead = readLayer(warnFile);
     expect(warnRead.error).toBeNull();
-    expect(warnRead.warnings.length).toBeGreaterThanOrEqual(3);
+    expect(warnRead.warnings.length).toBeGreaterThanOrEqual(7);
     expect(projectActiveProfiles(warnRead.config).profiles).toHaveLength(2);
     const second = projectActiveProfiles(warnRead.config).profiles[1]!;
     expect(pickSubagentSelector(second, "__proto__")).toBe("proto-model");
     expect(pickSubagentSelector(second, "toString")).toBe("default-model");
+
+    const emptyRoot = path.join(dir, "empty-root.json");
+    writeFileSync(emptyRoot, "{}");
+    const emptyRootRead = readLayer(emptyRoot);
+    expect(emptyRootRead.error).toBeNull();
+    expect(projectActiveProfiles(emptyRootRead.config)).toEqual({ activePreset: "default", profiles: [] });
   });
 
   test("writeConfig validates, invalidates cache, and clones keep sibling presets isolated", () => {
@@ -242,6 +248,13 @@ describe("parsing, projection, cloning, and atomic writes", () => {
 
     writeConfig(file, { activePreset: "a", presets: { a: [{ main: "openai/gpt-6", subagents: "openai/new" }] } });
     expect(projectActiveProfiles(readLayer(file).config).profiles[0]?.subagents).toBe("openai/new");
+    // Cache hit path refreshes LRU entry and returns identical content.
+    expect(projectActiveProfiles(readLayer(file).config).profiles[0]?.subagents).toBe("openai/new");
+
+    const dirAsTarget = path.join(dir, "existing-dir");
+    mkdirSync(dirAsTarget);
+    expect(() => writeConfig(dirAsTarget, { profiles: [] })).toThrow();
+    expect(readdirSync(dir).some((entry) => entry.endsWith(".tmp"))).toBe(false);
   });
 
   test("warns on unknown keys and parses agentMatch", () => {

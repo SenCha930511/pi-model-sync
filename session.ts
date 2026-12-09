@@ -17,7 +17,6 @@ export interface RouteLogEntry {
   agent: string;
   main?: string;
   selector?: string;
-  model?: string;
   adapter?: string;
   outcome: string;
 }

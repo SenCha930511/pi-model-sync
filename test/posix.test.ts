@@ -3,6 +3,7 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { projectActiveProfiles, readConfig, readLayer, resolveActiveLayer, writeConfig } from "../config";
+import { createHostHarness } from "./harness";
 
 const tempRoots: string[] = [];
 const readonlyDirs: string[] = [];
@@ -49,7 +50,7 @@ describe("POSIX filesystem invariants", () => {
     expect(readConfig(cwd).profiles).toEqual([]);
   });
 
-  test("an unstatable project layer fails closed instead of falling back to global", () => {
+  test("an unstatable project layer fails closed instead of falling back to global", async () => {
     if (process.getuid?.() === 0) return;
     const cwd = makeTempDir("cwd-");
     const agentDir = process.env.PI_CODING_AGENT_DIR ?? "";
@@ -68,9 +69,39 @@ describe("POSIX filesystem invariants", () => {
 
     expect(resolveActiveLayer(cwd).layer).toBe("project");
     expect(readConfig(cwd).profiles).toHaveLength(0);
+    expect(readConfig(cwd).warning).toContain("Could not inspect config file");
+    const unstatableRead = readLayer(path.join(cwd, ".omp", "pi-model-sync.json"));
+    expect(unstatableRead.exists).toBe(true);
+    expect(unstatableRead.error).toContain("Could not inspect config file");
+
+    const host = createHostHarness();
+    const listed = await host.runCommand("list", { cwd });
+    expect(listed[0]?.message).toContain("Could not inspect config file");
+    expect(listed[0]?.message).toContain("(inactive) global layer");
+    const doctor = await host.runCommand("doctor", { cwd });
+    expect(doctor[0]?.level).toBe("warning");
+    expect(doctor[0]?.message).toContain("[project] Could not inspect config file");
 
     chmodSync(path.join(cwd, ".omp"), 0o755);
     expect(readConfig(cwd).profiles[0]?.subagents).toBe("openai/project");
+  });
+
+  test("an unreadable config file fails closed and recovers without stat drift once readable", () => {
+    if (process.getuid?.() === 0) return;
+    const dir = makeTempDir("unreadable-");
+    const target = path.join(dir, "pi-model-sync.json");
+    writeFileSync(target, JSON.stringify({ profiles: [{ main: "*", subagents: "openai/mini" }] }));
+    chmodSync(target, 0o000);
+    readonlyDirs.push(target);
+
+    const unreadable = readLayer(target);
+    expect(unreadable.exists).toBe(true);
+    expect(unreadable.error).toContain("Could not read config file");
+
+    chmodSync(target, 0o644);
+    const recovered = readLayer(target);
+    expect(recovered.error).toBeNull();
+    expect(projectActiveProfiles(recovered.config).profiles[0]?.subagents).toBe("openai/mini");
   });
 
   test("writeConfig refuses a symlink chain it cannot resolve", () => {

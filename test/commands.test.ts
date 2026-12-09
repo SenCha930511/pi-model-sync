@@ -83,6 +83,33 @@ describe("command parsing", () => {
     const presets = presetNames(readGlobal(cwd));
     expect(presets).toContain("--help");
   });
+
+  test("rejects whitespace-only quoted arguments and trims padded mains", async () => {
+    const host = createHostHarness();
+    const cwd = makeTempDir();
+    const ctx = modelCtx(cwd);
+
+    const blankSub = await host.runCommand('""', ctx);
+    expect(blankSub[0]?.level).toBe("warning");
+    expect(blankSub[0]?.message).toContain("pi-model-sync commands:");
+
+    await host.runCommand("add openai/gpt-6 openai/mini", ctx);
+    for (const cmd of [
+      'add "   " openai/other',
+      'add openai/gpt-6 "   "',
+      'set openai/gpt-6 "   " openai/other',
+      'remove openai/gpt-6 "   "',
+      'show "   "',
+      'show openai/gpt-6 "   "',
+      'move "   " top',
+    ]) {
+      const res = await host.runCommand(cmd, ctx);
+      expect({ cmd, level: res[0]?.level }).toEqual({ cmd, level: "warning" });
+    }
+    await host.runCommand('add " openai/gpt-6 " openai/updated', ctx);
+    const profiles = projectActiveProfiles(readGlobal(cwd)).profiles;
+    expect(profiles).toEqual([{ main: "openai/gpt-6", subagents: "openai/updated" }]);
+  });
 });
 
 describe("profile commands", () => {
@@ -290,6 +317,22 @@ describe("profile commands", () => {
     expect(listed[0]?.message).toContain("(inactive) global layer");
     expect(listed[0]?.message).toContain("Could not parse config file");
     expect(listed[0]?.message).toContain("No profiles are active because the active config has an error.");
+  });
+
+  test("list avoids duplicate paused warnings and omits the empty-preset hint when unselected", async () => {
+    const host = createHostHarness();
+    const cwd = makeTempDir();
+    writeGlobal(cwd, { presets: { daily: [{ main: "*", subagents: "openai/mini" }] } });
+    const ctx = modelCtx(cwd);
+
+    const unselected = await host.runCommand("list", ctx);
+    expect(unselected[0]?.message).toContain("No active preset is selected");
+    expect(unselected[0]?.message).not.toContain("No profiles in the active preset");
+
+    await host.runCommand("pause", ctx);
+    const paused = await host.runCommand("list", ctx);
+    expect(paused[0]?.message).toContain("Routing is paused for this session.");
+    expect(paused[0]?.message).not.toContain("Session routing: paused");
   });
 });
 

@@ -239,6 +239,28 @@ describe("schema fingerprints", () => {
     expect(indexedProps.has("subagent_type")).toBe(true);
     expect(indexedProps.has("subagent_type.model")).toBe(true);
   });
+
+  test("rejects non-canonical RFC 6901 array indices", () => {
+    const weirdIndices: ToolInfoLike = {
+      name: "subagent",
+      parameters: {
+        type: "object",
+        properties: {
+          empty: { $ref: "#/allOf/" },
+          spaced: { $ref: "#/allOf/ 0 " },
+          leadingZero: { $ref: "#/allOf/01" },
+        },
+        allOf: [
+          { type: "object", properties: { zero: {} } },
+          { type: "object", properties: { one: {} } },
+        ],
+      },
+    };
+    const props = schemaProps(weirdIndices);
+    expect(props.has("empty.zero")).toBe(false);
+    expect(props.has("spaced.zero")).toBe(false);
+    expect(props.has("leadingZero.one")).toBe(false);
+  });
 });
 
 describe("adapter selection", () => {
@@ -462,9 +484,13 @@ describe("model injection", () => {
     expect(record).toEqual({ model: "p/m:high" });
   });
 
-  test("adapter table has unique ids and tool names", () => {
+  test("adapter table has unique ids and non-empty tool names", () => {
     const ids = ADAPTERS.map((adapter) => adapter.id);
     expect(new Set(ids).size).toBe(ids.length);
+    for (const adapter of ADAPTERS) {
+      expect(adapter.toolNames.length).toBeGreaterThan(0);
+      expect(new Set(adapter.toolNames).size).toBe(adapter.toolNames.length);
+    }
   });
 
   test("adapter ids are the ones the routing tests expect", () => {

@@ -13,6 +13,7 @@ import {
   sameModelRef,
   selectorKind,
   selectorRefs,
+  toModelRef,
 } from "../resolver";
 import type { ExtensionContextLike, ModelRegistryFacade } from "../resolver";
 
@@ -185,6 +186,25 @@ describe("bare id uniqueness", () => {
     expect(
       bareSelectorUnique(omp([entries[0]!]), "meta-llama/Llama-3", createRegistrySnapshot(), undefined),
     ).toBe(true);
+  });
+
+  test("does not treat an empty current provider as matching an empty-provider entry", () => {
+    const entries = [model("", "gpt-x"), model("openai", "gpt-x")];
+    expect(
+      bareSelectorUnique(omp(entries), "gpt-x", createRegistrySnapshot(), { provider: "", id: "current" }),
+    ).toBe(false);
+  });
+
+  test("toModelRef falls through blank id/provider to fallback fields", () => {
+    expect(toModelRef({ id: "  ", modelId: "gpt-6", provider: " ", providerId: "openai" })).toEqual({
+      provider: "openai",
+      id: "gpt-6",
+    });
+    expect(toModelRef({ id: "", modelId: "", model: "gpt-6-mini" })).toEqual({
+      provider: "",
+      id: "gpt-6-mini",
+    });
+    expect(toModelRef({ id: "   " })).toBeUndefined();
   });
 
   test("returns undefined when the host cannot enumerate models", () => {

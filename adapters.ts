@@ -256,8 +256,9 @@ function resolveSchemaRef(ref: string, root: Record<string, unknown>): unknown {
     const part = raw.replace(/~1/g, "/").replace(/~0/g, "~");
     if (current === null || typeof current !== "object") return undefined;
     if (Array.isArray(current)) {
+      if (!/^(?:0|[1-9]\d*)$/.test(part)) return undefined;
       const index = Number(part);
-      if (!Number.isInteger(index) || index < 0 || index >= current.length) return undefined;
+      if (index >= current.length) return undefined;
       current = current[index];
     } else {
       if (!Object.hasOwn(current, part)) return undefined;
@@ -266,6 +267,7 @@ function resolveSchemaRef(ref: string, root: Record<string, unknown>): unknown {
   }
   return current;
 }
+
 function collectSchemaProps(
   schema: unknown,
   into: Set<string>,
@@ -303,7 +305,7 @@ function collectSchemaProps(
     }
   }
   // $defs/$definitions are intentionally not walked here: an unreferenced
-  // definition must not satisfy a required path (decision: fingerprints are paths).
+  // definition must not satisfy a required path (decision 21).
 }
 
 export function schemaProps(info: ToolInfoLike): Set<string> {
@@ -328,7 +330,6 @@ export function matchesSchema(adapter: SubagentAdapter, props: ReadonlySet<strin
   );
 }
 
-
 export function selectAdapter(
   toolName: string,
   input: Record<string, unknown>,
@@ -337,12 +338,11 @@ export function selectAdapter(
   const candidates = ADAPTERS.filter((adapter) => adapter.toolNames.includes(toolName));
   if (candidates.length === 0) return { kind: "none" };
   const infos = tools ? tools.filter((info) => info.name === toolName) : [];
+  const infoProps = infos.map((info) => schemaProps(info));
   const installed =
-    infos.length === 0
+    infoProps.length === 0
       ? []
-      : candidates.filter((adapter) =>
-          infos.some((info) => matchesSchema(adapter, schemaProps(info))),
-        );
+      : candidates.filter((adapter) => infoProps.some((props) => matchesSchema(adapter, props)));
   // Schema drift or a host without getAllTools(): fall back to the call shape. The
   // fallback props keep an ambiguous shape ({agent, task} alone) from claiming a tool
   // that may belong to an unsupported plugin with additionalProperties: false.
@@ -380,7 +380,6 @@ export function normalizeSelector(selector: string, dialect: SelectorDialect): M
   let thinking: string | undefined;
   if (suffix && THINKING_LEVELS.has(suffix) && dialect.thinking !== "suffix") {
     base = base.slice(0, colon);
-    if (!base) return undefined;
     // Field dialects move the level to its own property; "none" strips it;
     // "suffix" dialects keep it inside the id (checked above, base untouched).
     if (dialect.thinking === "field") thinking = suffix;
