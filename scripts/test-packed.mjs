@@ -31,7 +31,7 @@ const runNpm = (args, options) => {
   return execute(resolved.command, resolved.args, {
     ...options,
     windowsHide: true,
-    windowsVerbatimArguments: process.platform === "win32",
+    windowsVerbatimArguments: resolved.command !== command,
   });
 };
 
@@ -149,6 +149,7 @@ try {
       tarballPath,
       "--omit=dev",
       "--omit=peer",
+      "--legacy-peer-deps",
       "--ignore-scripts",
       "--no-audit",
       "--no-fund",
@@ -157,10 +158,7 @@ try {
   );
 
   const installed = path.join(install, "node_modules", "@sencha930511", "pi-model-sync");
-  await access(path.join(installed, "index.ts"));
-  await access(path.join(installed, "config.ts"));
-  await access(path.join(installed, "adapters.ts"));
-  await access(path.join(installed, "llms.txt"));
+  for (const file of EXPECTED_FILES) await access(path.join(installed, file));
   const installedPkg = JSON.parse(await readFile(path.join(installed, "package.json"), "utf8"));
   assert.equal(installedPkg.dependencies, undefined, "package must not declare runtime dependencies");
 
@@ -199,7 +197,7 @@ try {
     timeout: 120_000,
     maxBuffer: 2 * 1024 * 1024,
     windowsHide: true,
-    windowsVerbatimArguments: process.platform === "win32",
+    windowsVerbatimArguments: modelsProbe.command !== ompCommand,
   });
   assert.ok(!catalog.stderr.includes("Failed to load extension"), `OMP reported extension load failure:\n${catalog.stderr}`);
   const parsed = JSON.parse(catalog.stdout);
@@ -254,6 +252,7 @@ try {
     .filter((line) => line.startsWith("{"))
     .map((line) => JSON.parse(line));
   const response = records.find((record) => record.type === "response" && record.id === "commands");
+  assert.ok(response, `upstream pi did not return a get_commands response:\n${rpc.stdout}\n${rpc.stderr}`);
   const command = response.data.commands.find((entry) => entry.name === "model-sync");
   assert.equal(command?.source, "extension", `upstream pi did not register /model-sync: ${JSON.stringify(response.data.commands)}`);
   // Compare the package-relative suffix: Windows may report a long or short (8.3) temp path.

@@ -156,10 +156,8 @@ function editRecord(relative, file, text, declarations) {
   return { relative, mode: file.mode, before: file.bytes, after: Buffer.from(text, "utf8"), declarations };
 }
 
-function packageJsonEdit(root, current, target) {
+function packageJsonEdit(file, current, target) {
   const relative = "package.json";
-  const file = readText(root, relative);
-  parseJson(file.text, relative);
   const spans = findMemberSpans(file.text, (keys) => keys.length === 1 && keys[0] === "version");
   const span = spans.get(JSON.stringify(["version"]));
   if (!span) throw new Error(`${relative}: missing version`);
@@ -200,7 +198,7 @@ export function planEdits(root, target) {
     throw new Error("package.json version is not a stable X.Y.Z version");
   }
   const edits = [
-    packageJsonEdit(root, current, target),
+    packageJsonEdit(packageFile, current, target),
     patternEdit(root, "README.md", GIT_INSTALL_PATTERN, 2, current, target),
     patternEdit(root, "llms.txt", GIT_INSTALL_PATTERN, 2, current, target),
     patternEdit(root, "AGENTS.md", AGENTS_VERSION_PATTERN, 1, current, target),

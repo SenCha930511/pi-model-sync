@@ -31,8 +31,12 @@ export type UpstreamResultHasNoInput = Assert<Not<Has<UpstreamToolCallResult, "i
 export type UpstreamEventHasInput = Assert<Has<UpstreamToolCall, "input">>;
 export type UpstreamContextHasRegistry = Assert<Has<UpstreamContext, "modelRegistry">>;
 export type UpstreamContextHasUi = Assert<Has<UpstreamContext, "ui">>;
+export type UpstreamContextHasCwd = Assert<Has<UpstreamContext, "cwd">>;
+export type UpstreamContextHasMode = Assert<Has<UpstreamContext, "mode">>;
+export type UpstreamContextHasHasUI = Assert<Has<UpstreamContext, "hasUI">>;
 export type UpstreamRegistryHasFind = Assert<Has<UpstreamModelRegistry, "find">>;
 export type UpstreamRegistryHasAvailable = Assert<Has<UpstreamModelRegistry, "getAvailable">>;
+export type UpstreamRegistryHasGetAll = Assert<Has<UpstreamModelRegistry, "getAll">>;
 export type UpstreamContextHasModel = Assert<Has<UpstreamContext, "model">>;
 export type UpstreamApiHasGetAllTools = Assert<Has<UpstreamAPI, "getAllTools">>;
 export type UpstreamApiHasRegisterCommand = Assert<Has<UpstreamAPI, "registerCommand">>;
@@ -43,6 +47,9 @@ export type OmpSpawnHasInvocationKind = Assert<Has<BeforeSubagentSpawnEvent, "in
 export type OmpSpawnResultHasModel = Assert<Has<BeforeSubagentSpawnEventResult, "model">>;
 export type OmpToolResultHasInput = Assert<Has<OmpToolCallResult, "input">>;
 export type OmpContextHasModels = Assert<Has<OmpContext, "models">>;
+export type OmpContextHasUi = Assert<Has<OmpContext, "ui">>;
+export type OmpContextHasCwd = Assert<Has<OmpContext, "cwd">>;
+export type OmpContextHasMode = Assert<Has<OmpContext, "mode">>;
 export type OmpContextHasHasUI = Assert<Has<OmpContext, "hasUI">>;
 export type OmpUiHasSetStatus = Assert<Has<ExtensionUIContext, "setStatus">>;
 export type OmpUiHasSelect = Assert<Has<ExtensionUIContext, "select">>;
@@ -60,7 +67,9 @@ export function probeUpstream(api: UpstreamAPI, ctx: UpstreamContext): void {
   });
   api.on("model_select", (event: UpstreamModelSelect) => {
     const source: UpstreamModelSelect["source"] = event.source;
+    const selected: UpstreamModelSelect["model"] = event.model;
     void source;
+    void selected;
   });
   api.on("tool_call", (event: UpstreamToolCall) => {
     if ("input" in event && event.input && typeof event.input === "object") {
@@ -72,8 +81,17 @@ export function probeUpstream(api: UpstreamAPI, ctx: UpstreamContext): void {
   const registry: UpstreamModelRegistry = ctx.modelRegistry;
   const auth = registry.hasConfiguredAuth;
   const find = registry.find;
+  const all = registry.getAll();
   void auth;
   void find;
+  void all;
+  const cwd: string = ctx.cwd;
+  const mode: string = ctx.mode;
+  const hasUI: boolean = ctx.hasUI;
+  void cwd;
+  void mode;
+  void hasUI;
+  ctx.ui.notify("probe", "info");
   ctx.ui.setStatus("pi-model-sync", "ok");
   ctx.ui.select("Select", ["a"]);
   const current: UpstreamContext["model"] = ctx.model;
@@ -105,8 +123,13 @@ export function probeOmp(api: OmpAPI, ctx: OmpContext): void {
   const models: ExtensionModelQuery = ctx.models;
   const listed: unknown[] = models.list();
   void listed;
+  ctx.ui.notify("probe", "warning");
   ctx.ui.setStatus("pi-model-sync", "ok");
+  const cwd: string = ctx.cwd;
+  const mode: string = ctx.mode;
   const hasUI: boolean = ctx.hasUI;
+  void cwd;
+  void mode;
   void hasUI;
   const currentModel = models.current();
   void currentModel;
