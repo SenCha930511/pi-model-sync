@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.3 — 2026-12-09
+
+- Fail closed when a config layer cannot be inspected or read, keep read failures out of the layer cache, and report the read error in `list`/`show` instead of treating the layer as missing.
+- Reject blank quoted arguments and unknown `--` options consistently across commands, accept `--help`/`-h` anywhere, and return no completion for help or blank arguments.
+- Make `doctor` report unselected or dangling `activePreset` values, use the profile's intended provider, and check the current provider too when a slash-containing `main` matches through its bare-id reading.
+- Use the profile's canonical `main` for `move` completion, the first selector reference for `show`, and complete `off` plus preset names for `use-session`.
+- Fall back from a blank model id or provider, ignore the empty provider in bare-id uniqueness, and reject non-canonical JSON Pointer array indices in schema `$ref` resolution.
+- Stabilize the packed check under npm 10 and expand the installed-host contract probe.
+- Remove the unused route-log model field and sync the README, `llms.txt`, and `AGENTS.md`.
+
 ## 0.6.2 — 2026-11-18
 
 - Fix `remove <main> ""` deleting the whole profile and make `show` reject blank quoted arguments like every other subcommand.
