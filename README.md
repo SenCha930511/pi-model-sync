@@ -134,7 +134,7 @@ A minimal named-preset config looks like this:
 1. Read the spawning session's current model.
 2. Leave the spawn alone when it carries an explicit per-call model: the event reports an `invocationKind` but no `modelRole`, and none of its patterns matches the current model. A spawn with a model role, a pattern list that includes the current model, or a host that does not report `invocationKind` stays routable.
 3. Find the first profile whose `main` matches that model.
-4. Pick the subagent selector with the exact agent key, then the `"*"` default.
+4. Pick the subagent selector with the exact agent key, an optional case-insensitive pass when `agentMatch` is `"case-insensitive"`, then the `"*"` default.
 5. Validate the selector with `ctx.models.resolve()`.
 6. Return `[selector, ...originalPatterns]`. The original patterns stay as retry fallbacks.
 
@@ -170,7 +170,7 @@ These commands change only the current session and never write a config file, so
 - `/model-sync status [off]` prints the routing state and sets the status bar when the host has one. `status off` clears the bar. Other session commands update the bar only while it is enabled.
 - `/model-sync log [clear]` prints the last 50 routing decisions for this session, including skipped selectors and their reasons.
 
-Two nearby commands are not session controls: `/model-sync doctor` is read-only but scans the active and inactive layers, every preset, and every profile, reporting unknown keys, shadowed rules with the layer named, selectors the host or installed plugins cannot resolve, and agent keys that differ only by case. `/model-sync init` writes a starter named preset from the current model; it refuses to overwrite an existing file and reports a corrupt one instead of overwriting it.
+Two nearby commands are not session controls: `/model-sync doctor` is read-only but scans the active and inactive layers, every preset, and every profile, reporting unknown keys, unselected or dangling `activePreset` values, shadowed rules with the layer named, selectors the host or installed plugins cannot resolve, and agent keys that differ only by case. `/model-sync init` writes a starter named preset from the current model; it refuses to overwrite an existing file and reports a corrupt one instead of overwriting it.
 
 Writes still target the on-disk active preset while a session override is active; the command tells you when that happens.
 
@@ -411,7 +411,7 @@ All command help, output, notifications, and config error messages are in Englis
 | `/model-sync pause` | Pause routing for this session |
 | `/model-sync resume` | Resume routing for this session |
 | `/model-sync log [clear]` | Show or clear the last 50 routing decisions for this session |
-| `/model-sync doctor` | Scan both layers for unknown keys, shadowed rules, selector gaps, and case-only agent keys |
+| `/model-sync doctor` | Scan both layers for unknown keys, unselected or dangling `activePreset` values, shadowed rules, selector gaps, and case-only agent keys |
 | `/model-sync init` | Create a starter preset from the current model |
 | `/model-sync help` | Show the top-level usage |
 | `/model-sync preset help` | Show the preset usage |
@@ -420,7 +420,7 @@ Commands reject extra arguments, unknown `--` options, and blank quoted argument
 
 `add`, `set`, `remove`, and `move` edit only the active preset of the target layer and refuse to write when no preset is active or the active name dangles. `preset create`, `preset copy`, and `preset rename` leave the active profile list unchanged; rename updates the active name when the old name was active. `preset list` always reports the active layer, so `--project` only affects writes for that command.
 
-`show` reports the host resolution and the installed plugin dialects that accept each selector. Typing `/model-sync ` or `/model-sync preset ` opens argument completion with descriptions for each subcommand. A typed `--project` flag is preserved in the completion value and is not suggested twice. `add` completes existing profile `main` values and authenticated model ids for the first argument, and model ids for the second. `set` and `remove` complete existing profile `main` values and agent keys from the target layer's active preset; `move` completes `main` values and the position keywords `top`, `bottom`, `up`, and `down`. `show` completes the model and, after a model, the agent keys from the matched profile. `preset use`, `preset remove`, `preset copy`, and `preset rename` suggest existing preset names from the target config layer. Completion also suggests `off` or `clear` for `status` and `log`. Completed values that contain whitespace or would parse as an option are quoted, a stored value the parser cannot express is not offered, and malformed prefixes (an unknown subcommand, a blank argument, or an unknown option) return no completion. Preset names are global by default; include `--project` before the name to complete project-layer names.
+`show` reports the host resolution and the installed plugin dialects that accept each selector. Typing `/model-sync ` or `/model-sync preset ` opens argument completion with descriptions for each subcommand. A typed `--project` flag is preserved in the completion value and is not suggested twice. `add` completes existing profile `main` values and authenticated model ids for the first argument, and model ids for the second. `set` and `remove` complete existing profile `main` values and agent keys from the target layer's active preset; `move` completes `main` values and the position keywords `top`, `bottom`, `up`, and `down`. `show` completes the model and, after a model, the agent keys from the matched profile. `preset use`, `preset remove`, `preset copy`, and `preset rename` suggest existing preset names from the target config layer. `use-session` completes `off` and preset names from the active layer. Completion also suggests `off` or `clear` for `status` and `log`. Completed values that contain whitespace or would parse as an option are quoted, a stored value the parser cannot express is not offered, and malformed prefixes (an unknown subcommand, a blank argument, or an unknown option) return no completion. Preset names are global by default; include `--project` before the name to complete project-layer names.
 
 ## Updating
 
@@ -449,7 +449,7 @@ Run `/model-sync status`. `use-session` and `pause` affect only the current sess
 The plugin may not expose a per-call `model` field, or the call may be a resume or management action. Calls that bypass `tool_call` (workflow scripts, agent mentions, `/subagent` commands, service APIs) are not intercepted. Also check that the agent key matches the plugin's name exactly; keys are case-sensitive unless the profile sets `"agentMatch": "case-insensitive"`.
 
 **`show` says no plugin accepts a selector.**
-`show` lists the installed plugin dialects that can express each selector. Check the adapter rules below; an exact-only plugin rejects a bare id, and a Claude-style plugin rejects `@alias` and glob.
+`show` lists the installed plugin dialects that can express each selector. Check [Subagent plugin support](#subagent-plugin-support) above; an exact-only plugin rejects a bare id, and a Claude-style plugin rejects `@alias` and glob.
 
 **A real plugin fails to load on omp.**
 The plugin may need a TUI API that omp does not provide. `pi-subagents@0.88.1` needs `MouseRegion`, which omp 18.20.3 lacks. Check the plugin's own host requirements. The extension only sees tools that the host successfully registers.
