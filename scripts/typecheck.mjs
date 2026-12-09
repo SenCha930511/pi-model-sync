@@ -31,7 +31,7 @@ function runTsc(tsconfig) {
     cwd: root,
     stdio: "inherit",
     windowsHide: true,
-    windowsVerbatimArguments: process.platform === "win32",
+    windowsVerbatimArguments: resolved.command !== command,
   });
 }
 

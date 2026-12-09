@@ -164,7 +164,7 @@ function checkRelease(root, options, expected, problems) {
   while (sectionLines.length > 0 && sectionLines[sectionLines.length - 1].trim() === "") sectionLines.pop();
   const body = sectionLines.join("\n");
   if (!body) {
-    problems.push(`CHANGELOG.md: release section for ${expected} must not be empty`);
+    problems.push(`CHANGELOG.md: release section for ${expected ?? options.tag} must not be empty`);
   }
   if (problems.length === 0 && options.notesOutput) {
     fs.mkdirSync(path.dirname(options.notesOutput), { recursive: true });
