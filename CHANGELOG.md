@@ -1,6 +1,5 @@
 # Changelog
 
-
 ## 0.6.2 — 2026-11-18
 
 - Fix `remove <main> ""` deleting the whole profile and make `show` reject blank quoted arguments like every other subcommand.
@@ -21,6 +20,7 @@
 - Write `tool_call` input once in place, follow symlinks on config writes, warn on unknown keys, and keep warning dedupe per session.
 - Add the installed-host contract probe, packed upstream pi RPC command execution, and a per-file coverage ratchet.
 - Fix status-bar layer and revival, `add`/`show` completion, requested-provider plugin checks, doctor glob and layer diagnostics, corrupt `init` files, route-log gaps, and `getAll()`-only auth filtering.
+
 ## 0.6.0 — 2026-11-16
 
 - Route subagent models for `pi-subagents` (nicobailon), `@tintinweb/pi-subagents`, `@gotgenes/pi-subagents`, `pi-interactive-subagents` (HazAT), and `edxeth/pi-subagents` alongside `@mjakl/pi-subagent`.
