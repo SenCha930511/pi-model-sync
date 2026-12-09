@@ -395,7 +395,7 @@ describe("doctor and init", () => {
     expect(doctor[0]?.message).toContain("1 preset, 1 profile");
   });
 
-  test("doctor reports unselected or dangling activePreset and checks nicobailon bare ids per profile", async () => {
+  test("doctor reports unselected or dangling activePreset and ambiguous nicobailon bare ids", async () => {
     const nicobailon = {
       name: "subagent",
       parameters: {
@@ -409,14 +409,14 @@ describe("doctor and init", () => {
     const cwd = makeTempDir();
     writeGlobal(cwd, {
       presets: {
-        exact: [{ main: "openai/gpt-6", subagents: "gpt-x" }],
+        exact: [{ main: "OpenAI/gpt-6", subagents: "gpt-x" }],
         glob: [{ main: "openai/*", subagents: "gpt-x" }],
         catchAll: [{ main: "*", subagents: "gpt-x" }],
       },
     });
     const ctx = {
       cwd,
-      model: { provider: "google", id: "gpt-6" },
+      model: { provider: "google", id: "openai/gpt-6" },
       modelRegistry: {
         getAvailable: () => [
           { provider: "openai", id: "gpt-x" },
@@ -427,9 +427,23 @@ describe("doctor and init", () => {
     const unselected = await host.runCommand("doctor", ctx);
     expect(unselected[0]?.level).toBe("warning");
     expect(unselected[0]?.message).toContain("No active preset is selected");
+    expect(unselected[0]?.message).toContain('Preset "exact" selector "gpt-x" is not accepted');
+    expect(unselected[0]?.message).toContain('Preset "glob" selector "gpt-x" is not accepted');
     expect(unselected[0]?.message).toContain('Preset "catchAll" selector "gpt-x" is not accepted');
-    expect(unselected[0]?.message).not.toContain('Preset "exact" selector "gpt-x"');
-    expect(unselected[0]?.message).not.toContain('Preset "glob" selector "gpt-x"');
+
+    const nonmatching = await host.runCommand("doctor", {
+      ...ctx,
+      model: { provider: "google", id: "gpt-6" },
+    });
+    expect(nonmatching[0]?.message).not.toContain('Preset "exact" selector "gpt-x" is not accepted');
+    expect(nonmatching[0]?.message).not.toContain('Preset "glob" selector "gpt-x" is not accepted');
+    expect(nonmatching[0]?.message).toContain('Preset "catchAll" selector "gpt-x" is not accepted');
+
+    const openaiCtx = { ...ctx, model: { provider: "openai", id: "gpt-6" } };
+    const accepted = await host.runCommand("doctor", openaiCtx);
+    expect(accepted[0]?.message).not.toContain('Preset "exact" selector "gpt-x" is not accepted');
+    expect(accepted[0]?.message).not.toContain('Preset "glob" selector "gpt-x" is not accepted');
+    expect(accepted[0]?.message).toContain('Preset "catchAll" selector "gpt-x" is not accepted');
 
     writeGlobal(cwd, {
       activePreset: "missing",
