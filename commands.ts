@@ -1304,18 +1304,21 @@ function shadowProbe(main: string): CurrentModelRef | undefined {
   return selectorRefs(parsed)[0];
 }
 
-function profileProviderRef(parsed: ParsedSelector | undefined): CurrentModelRef {
-  if (parsed?.kind === "reference") {
-    return { provider: parsed.provider ?? "", id: parsed.id };
+/** The provider a profile's `main` intends, lowercased to match registry providers.
+ * undefined means the main can match any provider: a bare id, an alias, or a glob
+ * without a literal provider prefix. */
+function profileProviderRef(parsed: ParsedSelector | undefined): CurrentModelRef | undefined {
+  if (parsed?.kind === "reference" && parsed.provider !== undefined) {
+    return { provider: parsed.provider.toLowerCase(), id: parsed.id };
   }
   if (parsed?.kind === "glob") {
     const slash = parsed.base.indexOf("/");
     if (slash > 0) {
       const prefix = parsed.base.slice(0, slash);
-      if (!prefix.includes("*")) return { provider: prefix, id: "" };
+      if (!prefix.includes("*")) return { provider: prefix.toLowerCase(), id: "" };
     }
   }
-  return { provider: "", id: "" };
+  return undefined;
 }
 
 function checkProfiles(
@@ -1326,6 +1329,7 @@ function checkProfiles(
   snapshot: RegistrySnapshot,
   issues: Set<string>,
 ): void {
+  const currentRef = currentModelRef(ctx);
   for (let index = 0; index < profiles.length; index += 1) {
     const profile = profiles[index];
     if (!profile) continue;
@@ -1346,6 +1350,12 @@ function checkProfiles(
       }
     }
     const profileRef = profileProviderRef(parsed);
+    const refs: CurrentModelRef[] = profileRef ? [profileRef] : [{ provider: "", id: "" }];
+    if (profileRef && currentRef && findProfile({ profiles: [profile] }, currentRef)) {
+      // The main matched through its bare-id reading, so the current provider is a
+      // real context for this profile and the selector must work there too.
+      if (currentRef.provider.toLowerCase() !== profileRef.provider) refs.push(currentRef);
+    }
     const selectors =
       typeof profile.subagents === "string" ? [profile.subagents] : Object.values(profile.subagents);
     for (const selector of selectors) {
@@ -1354,7 +1364,7 @@ function checkProfiles(
       }
       if (installed !== undefined && installed.length > 0) {
         const accepted = installed.some((adapter) =>
-          adapterAcceptsSelector(ctx, selector, adapter, snapshot, profileRef),
+          refs.every((ref) => adapterAcceptsSelector(ctx, selector, adapter, snapshot, ref)),
         );
         if (!accepted) {
           issues.add(
