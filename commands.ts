@@ -1,7 +1,3 @@
-/**
- * `/model-sync` command dispatch, writes, and display.
- */
-
 import type { SubagentAdapter } from "./adapters";
 import {
   cloneConfig,
@@ -22,15 +18,7 @@ import {
   toPresetConfig,
   writeConfig,
 } from "./config";
-import type {
-  CurrentModelRef,
-  EffectiveConfig,
-  LayerRead,
-  ModelSyncConfig,
-  PresetMap,
-  Profile,
-  SessionSelection,
-} from "./config";
+import type { CurrentModelRef, EffectiveConfig, LayerRead, ModelSyncConfig, PresetMap, Profile, SessionSelection } from "./config";
 import {
   adapterAcceptsSelector,
   createRegistrySnapshot,
@@ -43,15 +31,7 @@ import {
   selectorResolvable,
 } from "./resolver";
 import type { ExtensionContextLike, ParsedSelector, RegistrySnapshot, ToolHost } from "./resolver";
-import {
-  applyStatus,
-  notify,
-  refreshSessionCache,
-  ROUTE_LOG_LIMIT,
-  sessionSelection,
-  statusText,
-  tokenizeArgs,
-} from "./session";
+import { applyStatus, notify, refreshSessionCache, ROUTE_LOG_LIMIT, sessionSelection, statusText, tokenizeArgs } from "./session";
 import type { SessionState } from "./session";
 
 export interface CommandHost {
@@ -100,12 +80,6 @@ function trimmedArgs(rest: string[], min: number, max: number): string[] | null 
   return out.some((arg) => arg === "") ? null : out;
 }
 
-function rejectExtra(ctx: ExtensionContextLike, rest: string[], label: string, usage: string): boolean {
-  if (rest.length === 0) return false;
-  notify(ctx, `Unexpected argument for ${label}: ${rest[0]}\n${usage}`, "warning");
-  return true;
-}
-
 export async function commandHandler(argsString: string, ctx: ExtensionContextLike, host: CommandHost): Promise<void> {
   try {
     await handleCommand(String(argsString ?? ""), ctx, host);
@@ -117,51 +91,48 @@ export async function commandHandler(argsString: string, ctx: ExtensionContextLi
 async function handleCommand(argsString: string, ctx: ExtensionContextLike, host: CommandHost): Promise<void> {
   const tokens = tokenizeArgs(argsString);
   if (!tokens) return notify(ctx, `Unbalanced quotes in command.\n${USAGE}`, "warning");
-  const allowedFlags = new Set(["--project", "--help", "-h"]);
-  const invalid = tokens.find((t) => !t.quoted && t.value.startsWith("-") && !allowedFlags.has(t.value))?.value;
+  const allowed = new Set(["--project", "--help", "-h"]);
+  const invalid = tokens.find((t) => !t.quoted && t.value.startsWith("-") && !allowed.has(t.value))?.value;
   if (invalid !== undefined) return notify(ctx, `Unknown option "${invalid}".\n${USAGE}`, "warning");
   const hasFlag = (name: string): boolean => tokens.some((t) => !t.quoted && t.value === name);
   const useProject = hasFlag("--project");
-  const args = tokens.filter((t) => t.quoted || !allowedFlags.has(t.value)).map((t) => t.value);
-  const [sub, ...rest] = args;
+  const [sub, ...rest] = tokens.filter((t) => t.quoted || !allowed.has(t.value)).map((t) => t.value);
   if (hasFlag("--help") || hasFlag("-h")) return notify(ctx, sub === "preset" ? PRESET_USAGE : USAGE);
   const target = useProject ? getProjectConfigPath(ctx.cwd) : getGlobalConfigPath(ctx.cwd);
   refreshSessionCache(ctx, host.state);
-
   if (sub === undefined || sub === "list") {
-    if (!rejectExtra(ctx, rest, "list", USAGE)) cmdList(ctx, host);
-    return;
+    if (rest.length > 0) return notify(ctx, `Unexpected argument for list: ${rest[0]}\n${USAGE}`, "warning");
+    return cmdList(ctx, host);
   }
   if (sub === "") return notify(ctx, USAGE, "warning");
-  if (sub === "show") {
-    const parsed = trimmedArgs(rest, 0, 2);
-    if (!parsed) return notify(ctx, `Usage: /model-sync show [model] [agent]\n${USAGE}`, "warning");
-    return cmdShow(ctx, host, parsed[0], parsed[1]);
-  }
-  if (sub === "add") {
-    const parsed = trimmedArgs(rest, 2, 2);
-    if (!parsed) return notify(ctx, "Usage: /model-sync add <main> <model>", "warning");
-    return cmdAdd(ctx, target, host, parsed[0]!, parsed[1]!);
-  }
-  if (sub === "set") {
-    const parsed = trimmedArgs(rest, 3, 3);
-    if (!parsed) return notify(ctx, "Usage: /model-sync set <main> <agent> <model>", "warning");
-    return cmdSet(ctx, target, host, parsed[0]!, parsed[1]!, parsed[2]!);
-  }
-  if (sub === "remove") {
-    const parsed = trimmedArgs(rest, 1, 2);
-    if (!parsed) return notify(ctx, "Usage: /model-sync remove <main> [agent]", "warning");
-    return cmdRemove(ctx, target, host, parsed[0]!, parsed[1]);
-  }
-  if (sub === "move") {
-    const parsed = trimmedArgs(rest, 2, 2);
-    if (!parsed) return notify(ctx, "Usage: /model-sync move <main> <top|bottom|up|down>", "warning");
-    return cmdMove(ctx, target, host, parsed[0]!, parsed[1]!);
+  if (sub === "help") {
+    const extra = rest.length > 0;
+    return notify(ctx, extra ? `Unexpected argument for help: ${rest[0]}\n${USAGE}` : USAGE, extra ? "warning" : "info");
   }
   if (sub === "preset") return handlePresetCommand(ctx, target, host, rest);
-  if (sub === "status") {
-    if (rest.length > 1) return notify(ctx, "Usage: /model-sync status [off]", "warning");
-    return cmdStatus(ctx, host, rest[0]);
+  if (sub === "show") {
+    const a = trimmedArgs(rest, 0, 2);
+    return a ? cmdShow(ctx, host, a[0], a[1]) : notify(ctx, `Usage: /model-sync show [model] [agent]\n${USAGE}`, "warning");
+  }
+  if (sub === "add" || sub === "move") {
+    const a = trimmedArgs(rest, 2, 2);
+    if (!a) {
+      const msg = sub === "add" ? "Usage: /model-sync add <main> <model>" : "Usage: /model-sync move <main> <top|bottom|up|down>";
+      return notify(ctx, msg, "warning");
+    }
+    return sub === "add" ? cmdAdd(ctx, target, host, a[0]!, a[1]!) : cmdMove(ctx, target, host, a[0]!, a[1]!);
+  }
+  if (sub === "set") {
+    const a = trimmedArgs(rest, 3, 3);
+    return a ? cmdSet(ctx, target, host, a[0]!, a[1]!, a[2]!) : notify(ctx, "Usage: /model-sync set <main> <agent> <model>", "warning");
+  }
+  if (sub === "remove") {
+    const a = trimmedArgs(rest, 1, 2);
+    return a ? cmdRemove(ctx, target, host, a[0]!, a[1]) : notify(ctx, "Usage: /model-sync remove <main> [agent]", "warning");
+  }
+  if (sub === "status" || sub === "log") {
+    if (rest.length > 1) return notify(ctx, `Usage: /model-sync ${sub} [${sub === "status" ? "off" : "clear"}]`, "warning");
+    return sub === "status" ? cmdStatus(ctx, host, rest[0]) : cmdLog(ctx, host, rest[0]);
   }
   if (sub === "use-session") {
     if (rest.length !== 1 || !rest[0]) return notify(ctx, "Usage: /model-sync use-session <preset|off>", "warning");
@@ -169,54 +140,45 @@ async function handleCommand(argsString: string, ctx: ExtensionContextLike, host
   }
   if (sub === "pause" || sub === "resume") {
     if (rest.length > 0) return notify(ctx, `Usage: /model-sync ${sub}`, "warning");
-    return cmdPauseResume(ctx, host, sub === "pause");
+    host.state.paused = sub === "pause";
+    syncStatusBar(ctx, host);
+    return notify(
+      ctx,
+      sub === "pause"
+        ? "Routing paused for this session. Run /model-sync resume to re-enable it."
+        : host.state.presetOverride === undefined
+          ? "Routing resumed for this session."
+          : `Routing resumed with session preset "${host.state.presetOverride}".`,
+    );
   }
-  if (sub === "log") {
-    if (rest.length > 1) return notify(ctx, "Usage: /model-sync log [clear]", "warning");
-    return cmdLog(ctx, host, rest[0]);
-  }
-  if (sub === "doctor") {
-    if (rest.length > 0) return notify(ctx, "Usage: /model-sync doctor", "warning");
-    return cmdDoctor(ctx, host);
-  }
-  if (sub === "init") {
-    if (rest.length > 0) return notify(ctx, "Usage: /model-sync init", "warning");
-    return cmdInit(ctx, useProject ? target : resolveActiveLayer(ctx.cwd).path, host);
-  }
-  if (sub === "help") {
-    if (!rejectExtra(ctx, rest, "help", USAGE)) notify(ctx, USAGE);
-    return;
+  if (sub === "doctor" || sub === "init") {
+    if (rest.length > 0) return notify(ctx, `Usage: /model-sync ${sub}`, "warning");
+    return sub === "doctor" ? cmdDoctor(ctx, host) : cmdInit(ctx, useProject ? target : resolveActiveLayer(ctx.cwd).path, host);
   }
   notify(ctx, USAGE);
 }
 
-async function handlePresetCommand(
-  ctx: ExtensionContextLike,
-  target: string,
-  host: CommandHost,
-  args: string[],
-): Promise<void> {
+async function handlePresetCommand(ctx: ExtensionContextLike, target: string, host: CommandHost, args: string[]): Promise<void> {
   const [action, ...rest] = args;
   if (!action) return notify(ctx, PRESET_USAGE);
-  if (action === "list") {
-    if (!rejectExtra(ctx, rest, "preset list", PRESET_USAGE)) cmdPresetList(ctx, host);
-    return;
-  }
-  if (action === "help") {
-    if (!rejectExtra(ctx, rest, "preset help", PRESET_USAGE)) notify(ctx, PRESET_USAGE);
-    return;
+  if (action === "list" || action === "help") {
+    if (rest.length > 0) {
+      return notify(ctx, `Unexpected argument for preset ${action}: ${rest[0]}\n${PRESET_USAGE}`, "warning");
+    }
+    return action === "list" ? cmdPresetList(ctx, host) : notify(ctx, PRESET_USAGE);
   }
   if (action === "create" || action === "remove") {
     if (rest.length !== 1 || !rest[0]) return notify(ctx, `Usage: /model-sync preset ${action} <name>`, "warning");
     return action === "create" ? cmdPresetCreate(ctx, target, host, rest[0]) : cmdPresetRemove(ctx, target, host, rest[0]);
   }
-  if (action === "copy") {
-    if (rest.length !== 2 || !rest[0] || !rest[1]) return notify(ctx, "Usage: /model-sync preset copy <source> <name>", "warning");
-    return cmdPresetCopy(ctx, target, host, rest[0], rest[1]);
-  }
-  if (action === "rename") {
-    if (rest.length !== 2 || !rest[0] || !rest[1]) return notify(ctx, "Usage: /model-sync preset rename <old> <new>", "warning");
-    return cmdPresetRename(ctx, target, host, rest[0], rest[1]);
+  if (action === "copy" || action === "rename") {
+    const sig = action === "copy" ? "<source> <name>" : "<old> <new>";
+    if (rest.length !== 2 || !rest[0] || !rest[1]) {
+      return notify(ctx, `Usage: /model-sync preset ${action} ${sig}`, "warning");
+    }
+    return action === "copy"
+      ? cmdPresetCopy(ctx, target, host, rest[0], rest[1])
+      : cmdPresetRename(ctx, target, host, rest[0], rest[1]);
   }
   if (action === "use") {
     if (rest.length > 1) return notify(ctx, "Usage: /model-sync preset use [name]", "warning");
@@ -227,17 +189,13 @@ async function handlePresetCommand(
 
 function syncStatusBar(ctx: ExtensionContextLike, host: CommandHost, diskPreset?: string): void {
   if (!host.state.statusVisible) return;
-  const activePreset = diskPreset ?? loadActiveLayerView(ctx.cwd).effective.activePreset;
-  applyStatus(ctx, host.state, statusText(host.state, activePreset));
+  applyStatus(ctx, host.state, statusText(host.state, diskPreset ?? loadActiveLayerView(ctx.cwd).effective.activePreset));
 }
 
 function saveConfig(ctx: ExtensionContextLike, target: string, config: ModelSyncConfig, message: string, host: CommandHost): void {
   writeConfig(target, config);
   const active = resolveActiveLayer(ctx.cwd);
-  const shadow =
-    active.layer === "project" && target !== active.path
-      ? `\nNote: the project config (${active.path}) overrides the global config. Add --project to edit it.`
-      : "";
+  const shadow = active.layer === "project" && target !== active.path ? `\nNote: the project config (${active.path}) overrides the global config. Add --project to edit it.` : "";
   notify(ctx, `${message}${shadow}`);
   syncStatusBar(ctx, host);
 }
@@ -249,40 +207,26 @@ function loadForWrite(ctx: ExtensionContextLike, target: string): ModelSyncConfi
     return null;
   }
   if (layer.warnings.length > 0) {
-    notify(
-      ctx,
-      `pi-model-sync: config warnings:\n${layer.warnings.join("\n")}\nThese entries will be dropped when the file is rewritten.`,
-      "warning",
-    );
+    notify(ctx, `pi-model-sync: config warnings:\n${layer.warnings.join("\n")}\nThese entries will be dropped when the file is rewritten.`, "warning");
   }
   return cloneConfig(layer.config);
 }
 
 function availablePresetsHint(config: ModelSyncConfig): string {
   const names = presetNames(config);
-  return names.length === 0
-    ? "No presets yet (/model-sync preset create <name>)."
-    : `Available presets: ${names.join(", ")}. Run /model-sync preset use <name> to select one.`;
+  return names.length === 0 ? "No presets yet (/model-sync preset create <name>)." : `Available presets: ${names.join(", ")}. Run /model-sync preset use <name> to select one.`;
 }
 
-function loadActiveForWrite(
-  ctx: ExtensionContextLike,
-  target: string,
-  host: CommandHost,
-): { config: ModelSyncConfig; profiles: Profile[] } | null {
+function loadActiveForWrite(ctx: ExtensionContextLike, target: string, host: CommandHost): { config: ModelSyncConfig; profiles: Profile[] } | null {
   const config = loadForWrite(ctx, target);
   if (!config) return null;
   const effective = projectActiveProfiles(config);
   if (effective.warning || !effective.activePreset) {
-    const warning = effective.warning ?? "No active preset is selected; no profiles are active.";
-    notify(ctx, `pi-model-sync: ${warning}\n${availablePresetsHint(config)}\nNo changes were written (target: ${target}).`, "warning");
+    notify(ctx, `pi-model-sync: ${effective.warning ?? "No active preset is selected; no profiles are active."}\n${availablePresetsHint(config)}\nNo changes were written (target: ${target}).`, "warning");
     return null;
   }
-  if (host.state.paused) {
-    notify(ctx, "Routing is paused for this session; this write still targets the on-disk active preset.");
-  } else if (host.state.presetOverride !== undefined) {
-    notify(ctx, `Session preset "${host.state.presetOverride}" is active; this write still targets the on-disk active preset.`);
-  }
+  if (host.state.paused) notify(ctx, "Routing is paused for this session; this write still targets the on-disk active preset.");
+  else if (host.state.presetOverride !== undefined) notify(ctx, `Session preset "${host.state.presetOverride}" is active; this write still targets the on-disk active preset.`);
   return { config, profiles: effective.profiles };
 }
 
@@ -298,8 +242,8 @@ function shadowWarning(profiles: Profile[], main: string): string {
   if (!firstRef) return "";
   const refs: CurrentModelRef[] = [firstRef];
   if (parsed.provider === undefined) {
-    for (const profile of profiles) {
-      const earlier = parseSelector(profile.main);
+    for (const p of profiles) {
+      const earlier = parseSelector(p.main);
       if (earlier?.kind === "reference" && earlier.provider !== undefined) refs.push({ provider: earlier.provider, id: parsed.base });
     }
   }
@@ -313,36 +257,33 @@ function shadowWarning(profiles: Profile[], main: string): string {
 function cmdAdd(ctx: ExtensionContextLike, target: string, host: CommandHost, main: string, model: string): void {
   const loaded = loadActiveForWrite(ctx, target, host);
   if (!loaded) return;
-  const { config, profiles } = loaded;
-  const index = findProfileIndexByMain(profiles, main);
+  const index = findProfileIndexByMain(loaded.profiles, main);
   let note = "";
   if (index >= 0) {
-    const existing = profiles[index]!;
+    const existing = loaded.profiles[index]!;
     if (typeof existing.subagents !== "string" && Object.keys(existing.subagents).some((k) => k !== "*")) {
       note = "\nNote: replaced the existing per-agent entries for this profile.";
     }
     existing.main = main;
     existing.subagents = model;
   } else {
-    note = shadowWarning(profiles, main);
-    profiles.push({ main, subagents: model });
+    note = shadowWarning(loaded.profiles, main);
+    loaded.profiles.push({ main, subagents: model });
   }
-  saveConfig(ctx, target, config, `Saved to ${target}\n  ${main} → ${model}${note}`, host);
+  saveConfig(ctx, target, loaded.config, `Saved to ${target}\n  ${main} → ${model}${note}`, host);
 }
 
 function cmdSet(ctx: ExtensionContextLike, target: string, host: CommandHost, main: string, agent: string, model: string): void {
   const loaded = loadActiveForWrite(ctx, target, host);
   if (!loaded) return;
-  const { config, profiles } = loaded;
-  const index = findProfileIndexByMain(profiles, main);
-  const existing = index >= 0 ? profiles[index] : undefined;
-  const shadow = existing ? "" : shadowWarning(profiles, main);
+  const index = findProfileIndexByMain(loaded.profiles, main);
+  const existing = index >= 0 ? loaded.profiles[index] : undefined;
+  const shadow = existing ? "" : shadowWarning(loaded.profiles, main);
   const profile: Profile = existing ?? { main, subagents: agent === "*" ? model : cloneSubagentMap({}) };
   profile.main = main;
   if (agent === "*") {
-    if (typeof profile.subagents === "string") {
-      profile.subagents = model;
-    } else {
+    if (typeof profile.subagents === "string") profile.subagents = model;
+    else {
       const map = cloneSubagentMap(profile.subagents);
       map["*"] = model;
       profile.subagents = Object.keys(map).some((k) => k !== "*") ? map : model;
@@ -352,39 +293,32 @@ function cmdSet(ctx: ExtensionContextLike, target: string, host: CommandHost, ma
     map[agent] = model;
     profile.subagents = map;
   }
-  if (!existing) profiles.push(profile);
-  saveConfig(ctx, target, config, `Saved to ${target}\n  ${main} → ${summarizeSubagents(profile.subagents)}${shadow}`, host);
+  if (!existing) loaded.profiles.push(profile);
+  saveConfig(ctx, target, loaded.config, `Saved to ${target}\n  ${main} → ${summarizeSubagents(profile.subagents)}${shadow}`, host);
 }
 
 function cmdRemove(ctx: ExtensionContextLike, target: string, host: CommandHost, main: string, agent: string | undefined): void {
   const loaded = loadActiveForWrite(ctx, target, host);
   if (!loaded) return;
-  const { config, profiles } = loaded;
-  const index = findProfileIndexByMain(profiles, main);
+  const index = findProfileIndexByMain(loaded.profiles, main);
   if (index < 0) return notify(ctx, `No profile found for main ${main} (target: ${target})`, "warning");
-  const profile = profiles[index]!;
+  const profile = loaded.profiles[index]!;
   if (agent !== undefined) {
-    if (typeof profile.subagents === "string") {
-      return notify(ctx, `This profile has a single default model; use /model-sync remove ${main}`, "warning");
-    }
+    if (typeof profile.subagents === "string") return notify(ctx, `This profile has a single default model; use /model-sync remove ${main}`, "warning");
     if (!Object.hasOwn(profile.subagents, agent)) {
       const available = Object.keys(profile.subagents).join(", ");
-      return notify(
-        ctx,
-        `Profile ${main} has no entry for agent "${agent}"${available ? `\nAvailable agents: ${available}` : ""}`,
-        "warning",
-      );
+      return notify(ctx, `Profile ${main} has no entry for agent "${agent}"${available ? `\nAvailable agents: ${available}` : ""}`, "warning");
     }
     const map = cloneSubagentMap(profile.subagents);
     delete map[agent];
     const keys = Object.keys(map);
-    if (keys.length === 0) profiles.splice(index, 1);
+    if (keys.length === 0) loaded.profiles.splice(index, 1);
     else if (keys.length === 1 && keys[0] === "*" && map["*"] !== undefined) profile.subagents = map["*"];
     else profile.subagents = map;
   } else {
-    profiles.splice(index, 1);
+    loaded.profiles.splice(index, 1);
   }
-  saveConfig(ctx, target, config, `Saved to ${target}`, host);
+  saveConfig(ctx, target, loaded.config, `Saved to ${target}`, host);
 }
 
 function cmdMove(ctx: ExtensionContextLike, target: string, host: CommandHost, main: string, position: string): void {
@@ -394,8 +328,7 @@ function cmdMove(ctx: ExtensionContextLike, target: string, host: CommandHost, m
   const { config, profiles } = loaded;
   const index = findProfileIndexByMain(profiles, main);
   if (index < 0) return notify(ctx, `No profile found for main ${main} (target: ${target})`, "warning");
-  const targetIndex =
-    position === "top" ? 0 : position === "bottom" ? profiles.length - 1 : position === "up" ? index - 1 : index + 1;
+  const targetIndex = position === "top" ? 0 : position === "bottom" ? profiles.length - 1 : position === "up" ? index - 1 : index + 1;
   if (targetIndex < 0 || targetIndex >= profiles.length || targetIndex === index) {
     const edge = position === "up" || position === "top" ? "top" : "bottom";
     return notify(ctx, `Profile ${main} is already at the ${edge} of the active preset (target: ${target}).`, "warning");
@@ -405,26 +338,19 @@ function cmdMove(ctx: ExtensionContextLike, target: string, host: CommandHost, m
   saveConfig(ctx, target, config, `Moved profile ${main} to position ${targetIndex + 1} of ${profiles.length} (${target}).`, host);
 }
 
-function checkPresetName(ctx: ExtensionContextLike, name: string): boolean {
-  if (isValidPresetName(name)) return true;
-  notify(ctx, `Invalid preset name "${name}". Preset names must be single tokens.`, "warning");
-  return false;
-}
-
-function legacyConvertedNote(profiles: Profile[]): string {
-  return profiles.length > 0 ? `\nLegacy profiles moved to preset "default" (active).` : `\nActive preset: default.`;
-}
-
 function presetNotFound(ctx: ExtensionContextLike, target: string, config: ModelSyncConfig, name: string): void {
-  const hint = isNamedConfig(config) ? `\n${availablePresetsHint(config)}` : " Available presets: default";
   const msg = isNamedConfig(config)
-    ? `Preset "${name}" not found (target: ${target}).${hint}`
+    ? `Preset "${name}" not found (target: ${target}).\n${availablePresetsHint(config)}`
     : `Preset "${name}" not found. Available presets: default (target: ${target}).`;
   notify(ctx, msg, "warning");
 }
 
+function legacyNote(profiles: Profile[]): string {
+  return profiles.length > 0 ? `\nLegacy profiles moved to preset "default" (active).` : `\nActive preset: default.`;
+}
+
 function cmdPresetCreate(ctx: ExtensionContextLike, target: string, host: CommandHost, name: string): void {
-  if (!checkPresetName(ctx, name)) return;
+  if (!isValidPresetName(name)) return notify(ctx, `Invalid preset name "${name}". Preset names must be single tokens.`, "warning");
   const config = loadForWrite(ctx, target);
   if (!config) return;
   if (!isNamedConfig(config)) {
@@ -433,9 +359,12 @@ function cmdPresetCreate(ctx: ExtensionContextLike, target: string, host: Comman
     }
     const converted = toPresetConfig(config);
     converted.presets[name] = [];
-    return saveConfig(ctx, target, converted, `Created preset "${name}" (inactive) in ${target}${legacyConvertedNote(config.profiles)}`, host);
+    const msg = `Created preset "${name}" (inactive) in ${target}${legacyNote(config.profiles)}`;
+    return saveConfig(ctx, target, converted, msg, host);
   }
-  if (Object.hasOwn(config.presets, name)) return notify(ctx, `Preset "${name}" already exists (target: ${target}).`, "warning");
+  if (Object.hasOwn(config.presets, name)) {
+    return notify(ctx, `Preset "${name}" already exists (target: ${target}).`, "warning");
+  }
   config.presets[name] = [];
   saveConfig(ctx, target, config, `Created preset "${name}" (inactive) in ${target}`, host);
 }
@@ -451,34 +380,35 @@ function cmdPresetCopy(ctx: ExtensionContextLike, target: string, host: CommandH
     if (source !== "default") return presetNotFound(ctx, target, config, source);
     const converted = toPresetConfig(config);
     converted.presets[name] = cloneProfiles(config.profiles);
-    return saveConfig(
-      ctx,
-      target,
-      converted,
-      `Copied preset "default" to "${name}" (inactive) in ${target}${legacyConvertedNote(config.profiles)}`,
-      host,
-    );
+    const msg = `Copied preset "default" to "${name}" (inactive) in ${target}${legacyNote(config.profiles)}`;
+    return saveConfig(ctx, target, converted, msg, host);
   }
-  if (Object.hasOwn(config.presets, name)) return notify(ctx, `Preset "${name}" already exists (target: ${target}).`, "warning");
-  const sourceProfiles = getPresetProfiles(config, source);
-  if (!sourceProfiles) return presetNotFound(ctx, target, config, source);
-  config.presets[name] = cloneProfiles(sourceProfiles);
+  if (Object.hasOwn(config.presets, name)) {
+    return notify(ctx, `Preset "${name}" already exists (target: ${target}).`, "warning");
+  }
+  const src = getPresetProfiles(config, source);
+  if (!src) return presetNotFound(ctx, target, config, source);
+  config.presets[name] = cloneProfiles(src);
   saveConfig(ctx, target, config, `Copied preset "${source}" to "${name}" (inactive) in ${target}`, host);
 }
 
-async function cmdPresetUse(ctx: ExtensionContextLike, target: string, host: CommandHost, requestedName?: string): Promise<void> {
-  let name = requestedName;
+async function cmdPresetUse(ctx: ExtensionContextLike, target: string, host: CommandHost, requested?: string): Promise<void> {
+  let name = requested;
   if (name === undefined) {
     const layer = readLayer(target);
     if (layer.error) return notify(ctx, `pi-model-sync: ${layer.error}`, "error");
     const names = presetNames(layer.config);
     if (names.length === 0) return notify(ctx, `No presets yet (/model-sync preset create <name>).`, "warning");
-    if (!ctx.hasUI || !ctx.ui || typeof ctx.ui.select !== "function") return notify(ctx, "Usage: /model-sync preset use <name>", "warning");
-    const selected = await ctx.ui.select("Select a preset", names);
-    if (selected === undefined || selected.trim() === "") return;
-    name = selected.trim();
+    if (!ctx.hasUI || !ctx.ui || typeof ctx.ui.select !== "function") {
+      return notify(ctx, "Usage: /model-sync preset use <name>", "warning");
+    }
+    const picked = await ctx.ui.select("Select a preset", names);
+    if (!picked?.trim()) return;
+    name = picked.trim();
   }
-  if (!checkPresetName(ctx, name)) return;
+  if (!isValidPresetName(name)) {
+    return notify(ctx, `Invalid preset name "${name}". Preset names must be single tokens.`, "warning");
+  }
   const config = loadForWrite(ctx, target);
   if (!config) return;
   if (!isNamedConfig(config)) {
@@ -492,11 +422,15 @@ async function cmdPresetUse(ctx: ExtensionContextLike, target: string, host: Com
 }
 
 function cmdPresetRemove(ctx: ExtensionContextLike, target: string, host: CommandHost, name: string): void {
-  if (!checkPresetName(ctx, name)) return;
+  if (!isValidPresetName(name)) {
+    return notify(ctx, `Invalid preset name "${name}". Preset names must be single tokens.`, "warning");
+  }
   const config = loadForWrite(ctx, target);
   if (!config) return;
   if (!isNamedConfig(config)) {
-    if (name === "default") return notify(ctx, `Cannot remove the active virtual legacy preset "default" (target: ${target}).`, "warning");
+    if (name === "default") {
+      return notify(ctx, `Cannot remove the active virtual legacy preset "default" (target: ${target}).`, "warning");
+    }
     return presetNotFound(ctx, target, config, name);
   }
   if (getPresetProfiles(config, name) === undefined) return presetNotFound(ctx, target, config, name);
@@ -511,7 +445,13 @@ function cmdPresetRemove(ctx: ExtensionContextLike, target: string, host: Comman
   saveConfig(ctx, target, config, `Removed preset "${name}" (${target})`, host);
 }
 
-function cmdPresetRename(ctx: ExtensionContextLike, target: string, host: CommandHost, oldName: string, newName: string): void {
+function cmdPresetRename(
+  ctx: ExtensionContextLike,
+  target: string,
+  host: CommandHost,
+  oldName: string,
+  newName: string,
+): void {
   if (!isValidPresetName(oldName) || !isValidPresetName(newName)) {
     return notify(ctx, "Invalid preset name. Preset names must be single tokens.", "warning");
   }
@@ -522,17 +462,20 @@ function cmdPresetRename(ctx: ExtensionContextLike, target: string, host: Comman
     if (oldName === newName) return notify(ctx, `Preset "${oldName}" is already named that (target: ${target}).`);
     const renamed: PresetMap = Object.create(null) as PresetMap;
     renamed[newName] = cloneProfiles(config.profiles);
-    return saveConfig(ctx, target, { activePreset: newName, presets: renamed }, `Renamed preset "default" to "${newName}" (active) in ${target}.`, host);
+    const msg = `Renamed preset "default" to "${newName}" (active) in ${target}.`;
+    return saveConfig(ctx, target, { activePreset: newName, presets: renamed }, msg, host);
   }
   if (getPresetProfiles(config, oldName) === undefined) return presetNotFound(ctx, target, config, oldName);
   if (oldName === newName) return notify(ctx, `Preset "${oldName}" is already named that (target: ${target}).`);
-  if (getPresetProfiles(config, newName) !== undefined) return notify(ctx, `Preset "${newName}" already exists (target: ${target}).`, "warning");
+  if (getPresetProfiles(config, newName) !== undefined) {
+    return notify(ctx, `Preset "${newName}" already exists (target: ${target}).`, "warning");
+  }
   const presets: PresetMap = Object.create(null) as PresetMap;
   for (const [name, list] of Object.entries(config.presets)) presets[name === oldName ? newName : name] = list;
   config.presets = presets;
   if (config.activePreset === oldName) config.activePreset = newName;
-  const activeNote = config.activePreset === newName ? " (active)" : "";
-  saveConfig(ctx, target, config, `Renamed preset "${oldName}" to "${newName}"${activeNote} (${target}).`, host);
+  const activeTag = config.activePreset === newName ? " (active)" : "";
+  saveConfig(ctx, target, config, `Renamed preset "${oldName}" to "${newName}"${activeTag} (${target}).`, host);
 }
 
 interface LayerView {
@@ -547,7 +490,14 @@ interface LayerView {
 function loadActiveLayerView(cwd: string, selection?: SessionSelection): LayerView {
   const layer = resolveActiveLayer(cwd);
   const read = readLayer(layer.path);
-  return { layer, config: read.config, effective: projectActiveProfiles(read.config, selection), error: read.error, exists: read.exists, warnings: read.warnings };
+  return {
+    layer,
+    config: read.config,
+    effective: projectActiveProfiles(read.config, selection),
+    error: read.error,
+    exists: read.exists,
+    warnings: read.warnings,
+  };
 }
 
 function formatActivePreset(config: ModelSyncConfig, effective: EffectiveConfig): string {
@@ -557,14 +507,8 @@ function formatActivePreset(config: ModelSyncConfig, effective: EffectiveConfig)
 
 function appendLayerSummary(lines: string[], view: LayerView, header: string, state: SessionState): boolean {
   lines.push(header);
-  if (!view.exists) {
-    lines.push("No config file yet.");
-    if (state.paused) lines.push("Session routing: paused");
-    else if (state.presetOverride !== undefined) lines.push(`Session preset: ${state.presetOverride} (not saved)`);
-    return false;
-  }
-  if (view.error) {
-    lines.push(view.error);
+  if (!view.exists || view.error) {
+    lines.push(view.error ?? "No config file yet.");
     if (state.paused) lines.push("Session routing: paused");
     else if (state.presetOverride !== undefined) lines.push(`Session preset: ${state.presetOverride} (not saved)`);
     return false;
@@ -579,8 +523,7 @@ function appendLayerSummary(lines: string[], view: LayerView, header: string, st
 function cmdPresetList(ctx: ExtensionContextLike, host: CommandHost): void {
   const view = loadActiveLayerView(ctx.cwd);
   const lines: string[] = [];
-  const ok = appendLayerSummary(lines, view, `pi-model-sync active layer: ${view.layer.layer} (${view.layer.path})`, host.state);
-  if (!ok) {
+  if (!appendLayerSummary(lines, view, `pi-model-sync active layer: ${view.layer.layer} (${view.layer.path})`, host.state)) {
     if (!view.exists) lines.push("No presets yet (/model-sync preset create <name>)");
     return notify(ctx, lines.join("\n"));
   }
@@ -597,8 +540,7 @@ function cmdPresetList(ctx: ExtensionContextLike, host: CommandHost): void {
 function cmdList(ctx: ExtensionContextLike, host: CommandHost): void {
   const view = loadActiveLayerView(ctx.cwd, sessionSelection(host.state));
   const lines: string[] = [];
-  const ok = appendLayerSummary(lines, view, `pi-model-sync active layer: ${view.layer.layer} (${view.layer.path})`, host.state);
-  if (!ok) {
+  if (!appendLayerSummary(lines, view, `pi-model-sync active layer: ${view.layer.layer} (${view.layer.path})`, host.state)) {
     lines.push(
       !view.exists
         ? "No profiles yet. Create the config with /model-sync add <main> <model>."
@@ -607,26 +549,28 @@ function cmdList(ctx: ExtensionContextLike, host: CommandHost): void {
   } else {
     const hit = findProfile(view.effective, currentModelRef(ctx));
     if (view.effective.profiles.length === 0) {
-      if (view.effective.activePreset !== undefined) lines.push("No profiles in the active preset (/model-sync add <main> <model>)");
+      if (view.effective.activePreset !== undefined) {
+        lines.push("No profiles in the active preset (/model-sync add <main> <model>)");
+      }
     } else {
-      for (const p of view.effective.profiles) lines.push(`  ${hit === p ? "*" : " "} ${p.main} → ${summarizeSubagents(p.subagents)}`);
+      for (const p of view.effective.profiles) {
+        lines.push(`  ${hit === p ? "*" : " "} ${p.main} → ${summarizeSubagents(p.subagents)}`);
+      }
     }
   }
   if (view.layer.layer === "project") {
     const otherPath = getGlobalConfigPath(ctx.cwd);
-    if (otherPath !== view.layer.path) {
-      const other = readLayer(otherPath);
-      if (other.exists) {
-        lines.push(`(inactive) global layer: ${otherPath}`);
-        if (other.error) lines.push(`  ${other.error}`);
-        else {
-          const eff = projectActiveProfiles(other.config);
-          lines.push(`  Active preset: ${formatActivePreset(other.config, eff)}`);
-          if (eff.warning) lines.push(`  ${eff.warning}`);
-          for (const w of other.warnings) lines.push(`  Config warning: ${w}`);
-          if (eff.profiles.length === 0) lines.push("  No profiles in the inactive layer");
-          else for (const p of eff.profiles) lines.push(`      ${p.main} → ${summarizeSubagents(p.subagents)}`);
-        }
+    const other = otherPath !== view.layer.path ? readLayer(otherPath) : undefined;
+    if (other?.exists) {
+      lines.push(`(inactive) global layer: ${otherPath}`);
+      if (other.error) lines.push(`  ${other.error}`);
+      else {
+        const eff = projectActiveProfiles(other.config);
+        lines.push(`  Active preset: ${formatActivePreset(other.config, eff)}`);
+        if (eff.warning) lines.push(`  ${eff.warning}`);
+        for (const w of other.warnings) lines.push(`  Config warning: ${w}`);
+        if (eff.profiles.length === 0) lines.push("  No profiles in the inactive layer");
+        else for (const p of eff.profiles) lines.push(`      ${p.main} → ${summarizeSubagents(p.subagents)}`);
       }
     }
   }
@@ -644,7 +588,9 @@ function describeSelector(
   const hostText = host === true ? "resolvable" : host === false ? "unresolvable" : "host cannot pre-validate";
   if (adapters === undefined) return ` (${hostText})`;
   if (adapters.length === 0) return ` (${hostText}; no supported subagent plugin is registered)`;
-  const accepted = adapters.filter((a) => adapterAcceptsSelector(ctx, selector, a, snapshot, modelRef)).map((a) => a.id);
+  const accepted = adapters
+    .filter((a) => adapterAcceptsSelector(ctx, selector, a, snapshot, modelRef))
+    .map((a) => a.id);
   return accepted.length === 0
     ? ` (${hostText}; no installed plugin accepts this selector)`
     : ` (${hostText}; plugins: ${accepted.join(", ")})`;
@@ -663,8 +609,7 @@ function cmdShow(ctx: ExtensionContextLike, host: CommandHost, modelArg?: string
   const current = requestedDisplay ?? formatModelRef(modelRef);
   const view = loadActiveLayerView(ctx.cwd, sessionSelection(host.state));
   const lines = [`${requestedRefs ? "Requested" : "Current session"} model: ${current}`];
-  const ok = appendLayerSummary(lines, view, `Active layer: ${view.layer.layer} (${view.layer.path})`, host.state);
-  if (!ok) {
+  if (!appendLayerSummary(lines, view, `Active layer: ${view.layer.layer} (${view.layer.path})`, host.state)) {
     if (!view.exists) lines.push("Nothing to match yet. Create the config with /model-sync add <main> <model>.");
     return notify(ctx, lines.join("\n"));
   }
@@ -709,7 +654,7 @@ function cmdStatus(ctx: ExtensionContextLike, host: CommandHost, action?: string
   const layer = resolveActiveLayer(ctx.cwd);
   const read = readLayer(layer.path);
   const effective = projectActiveProfiles(read.config, sessionSelection(host.state));
-  const diskEffective = projectActiveProfiles(read.config);
+  const disk = projectActiveProfiles(read.config);
   const modelRef = currentModelRef(ctx);
   const hit = findProfile(effective, modelRef);
   const lines = [
@@ -717,15 +662,14 @@ function cmdStatus(ctx: ExtensionContextLike, host: CommandHost, action?: string
     `  Routing: ${host.state.paused ? "paused" : "active"}`,
     `  Session preset: ${host.state.presetOverride ?? "(none)"}`,
     `  Active layer: ${layer.layer} (${layer.path})`,
-    `  On-disk active preset: ${formatActivePreset(read.config, diskEffective)}`,
+    `  On-disk active preset: ${formatActivePreset(read.config, disk)}`,
     `  Current model: ${formatModelRef(modelRef)}`,
     `  Matched profile: ${hit ? hit.main : "(none)"}`,
     `  Cached models: ${host.state.availableModels.length}`,
     `  Route log: ${host.state.routeLog.length} entries`,
   ];
-  if (read.error) lines.push(`  ${read.error}`);
-  else if (effective.warning) lines.push(`  ${effective.warning}`);
-  applyStatus(ctx, host.state, statusText(host.state, diskEffective.activePreset));
+  if (read.error || effective.warning) lines.push(`  ${read.error ?? effective.warning}`);
+  applyStatus(ctx, host.state, statusText(host.state, disk.activePreset));
   if (!ctx.ui || typeof ctx.ui.setStatus !== "function") lines.push("  This host has no status bar; the report is shown here.");
   notify(ctx, lines.join("\n"));
 }
@@ -736,7 +680,9 @@ function cmdUseSession(ctx: ExtensionContextLike, host: CommandHost, name: strin
     syncStatusBar(ctx, host);
     return notify(ctx, "Session preset override cleared.");
   }
-  if (!checkPresetName(ctx, name)) return;
+  if (!isValidPresetName(name)) {
+    return notify(ctx, `Invalid preset name "${name}". Preset names must be single tokens.`, "warning");
+  }
   const target = resolveActiveLayer(ctx.cwd).path;
   const layer = readLayer(target);
   if (layer.error) return notify(ctx, `pi-model-sync: ${layer.error}`, "error");
@@ -747,20 +693,8 @@ function cmdUseSession(ctx: ExtensionContextLike, host: CommandHost, name: strin
   host.state.presetOverride = name;
   host.state.paused = false;
   syncStatusBar(ctx, host, projectActiveProfiles(layer.config).activePreset);
-  notify(ctx, `Session preset: ${name} (not saved; ${profiles.length} profile${profiles.length === 1 ? "" : "s"}; target: ${target}).`);
-}
-
-function cmdPauseResume(ctx: ExtensionContextLike, host: CommandHost, pause: boolean): void {
-  host.state.paused = pause;
-  syncStatusBar(ctx, host);
-  notify(
-    ctx,
-    pause
-      ? "Routing paused for this session. Run /model-sync resume to re-enable it."
-      : host.state.presetOverride === undefined
-        ? "Routing resumed for this session."
-        : `Routing resumed with session preset "${host.state.presetOverride}".`,
-  );
+  const plural = profiles.length === 1 ? "" : "s";
+  notify(ctx, `Session preset: ${name} (not saved; ${profiles.length} profile${plural}; target: ${target}).`);
 }
 
 function cmdLog(ctx: ExtensionContextLike, host: CommandHost, action?: string): void {
@@ -817,7 +751,12 @@ function checkProfiles(
     }
     const profileRef = profileProviderRef(parsed);
     const refs: CurrentModelRef[] = profileRef ? [profileRef] : [{ provider: "", id: "" }];
-    if (profileRef && currentRef && findProfile({ profiles: [profile] }, currentRef) && currentRef.provider.toLowerCase() !== profileRef.provider) {
+    if (
+      profileRef &&
+      currentRef &&
+      findProfile({ profiles: [profile] }, currentRef) &&
+      currentRef.provider.toLowerCase() !== profileRef.provider
+    ) {
       refs.push(currentRef);
     }
     const selectors = typeof profile.subagents === "string" ? [profile.subagents] : Object.values(profile.subagents);
@@ -825,8 +764,13 @@ function checkProfiles(
       if (selectorResolvable(ctx, selector, snapshot) === false) {
         issues.add(`Preset "${preset}" selector "${selector}" cannot be resolved by this host.`);
       }
-      if (installed && installed.length > 0 && !installed.some((a) => refs.every((r) => adapterAcceptsSelector(ctx, selector, a, snapshot, r)))) {
-        issues.add(`Preset "${preset}" selector "${selector}" is not accepted by any installed plugin for tool calls (${installed.map((a) => a.id).join(", ")}).`);
+      if (
+        installed &&
+        installed.length > 0 &&
+        !installed.some((a) => refs.every((r) => adapterAcceptsSelector(ctx, selector, a, snapshot, r)))
+      ) {
+        const ids = installed.map((a) => a.id).join(", ");
+        issues.add(`Preset "${preset}" selector "${selector}" is not accepted by any installed plugin for tool calls (${ids}).`);
       }
     }
     if (typeof profile.subagents !== "string") {
@@ -838,7 +782,9 @@ function checkProfiles(
         else byLower.set(lower, [key]);
       }
       for (const keys of byLower.values()) {
-        if (keys.length > 1) issues.add(`Preset "${preset}" profile "${profile.main}" has agent keys ${keys.join(", ")} that differ only by case.`);
+        if (keys.length > 1) {
+          issues.add(`Preset "${preset}" profile "${profile.main}" has agent keys ${keys.join(", ")} that differ only by case.`);
+        }
       }
     }
   }
@@ -868,15 +814,24 @@ function cmdDoctor(ctx: ExtensionContextLike, host: CommandHost): void {
     } else {
       const names = presetNames(read.config);
       const count = names.reduce((sum, n) => sum + (getPresetProfiles(read.config, n)?.length ?? 0), 0);
-      lines.push(`${layer.label} (${layer.path}): ${names.length} preset${names.length === 1 ? "" : "s"}, ${count} profile${count === 1 ? "" : "s"}`);
+      lines.push(
+        `${layer.label} (${layer.path}): ${names.length} preset${names.length === 1 ? "" : "s"}, ${count} profile${count === 1 ? "" : "s"}`,
+      );
       const projected = projectActiveProfiles(read.config);
       if (projected.warning) layerIssues.add(projected.warning);
       for (const w of read.warnings) layerIssues.add(w);
-      for (const name of names) checkProfiles(ctx, name, getPresetProfiles(read.config, name) ?? [], installed, snapshot, layerIssues);
+      for (const name of names) {
+        checkProfiles(ctx, name, getPresetProfiles(read.config, name) ?? [], installed, snapshot, layerIssues);
+      }
     }
     for (const issue of layerIssues) issues.add(`[${layer.label}] ${issue}`);
   }
-  if (host.state.presetOverride !== undefined && activeRead && !activeRead.error && getPresetProfiles(activeRead.config, host.state.presetOverride) === undefined) {
+  if (
+    host.state.presetOverride !== undefined &&
+    activeRead &&
+    !activeRead.error &&
+    getPresetProfiles(activeRead.config, host.state.presetOverride) === undefined
+  ) {
     issues.add(`[${active.layer}] Session preset "${host.state.presetOverride}" does not exist in the active layer.`);
   }
   if (issues.size === 0) {
@@ -901,5 +856,6 @@ function cmdInit(ctx: ExtensionContextLike, target: string, host: CommandHost): 
   const main = formatModelRef(modelRef);
   const presets: PresetMap = Object.create(null) as PresetMap;
   presets.default = [{ main, subagents: main }];
-  saveConfig(ctx, target, { activePreset: "default", presets }, `Created starter config at ${target}\n  ${main} → ${main}\nEdit it with /model-sync set <main> <agent> <model>.`, host);
+  const msg = `Created starter config at ${target}\n  ${main} → ${main}\nEdit it with /model-sync set <main> <agent> <model>.`;
+  saveConfig(ctx, target, { activePreset: "default", presets }, msg, host);
 }

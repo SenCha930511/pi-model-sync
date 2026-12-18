@@ -1,7 +1,3 @@
-/**
- * Per-session mutable state and shared argument tokenizer.
- */
-
 import type { SubagentAdapter } from "./adapters";
 import type { SessionSelection } from "./config";
 import { availableModelIds, formatModelRef, toModelRef } from "./resolver";
@@ -136,9 +132,7 @@ export function tokenizeArgs(input: string): ParsedToken[] | null {
       if (char === quote) {
         quote = null;
         quoted = true;
-      } else {
-        current += char;
-      }
+      } else current += char;
       continue;
     }
     if (char === "'" || char === '"') {
