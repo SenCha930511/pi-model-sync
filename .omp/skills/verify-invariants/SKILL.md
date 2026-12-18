@@ -35,8 +35,9 @@ Run `--self-test` after editing the verifier to confirm every proof still catche
 | `I8c` | `preset rename` preserves `activePreset` validity and preset key uniqueness. | Up to 10 presets. |
 | `I8d` | `move` rejects out-of-bounds and no-op edge moves. | Up to 20 profiles and all 4 positions. |
 | `I9a` | `ProfileIndex` (min-index exact map + bounded glob scan) returns the same index as linear `findProfile` for any `limit`. | Up to 6 profiles (including duplicate literals and globs) and `0 <= limit <= N`. |
-| `I9b` | `RegistryIndex` (`providersById`) agrees with linear scans in `hasRegistryModel`, `selectorKind`, and `bareSelectorUnique`. | Up to 6 registry entries over 5 providers (including `""`). |
+| `I9b` | `RegistryIndex` (`providersById`) agrees with linear scans in `hasEntry`, `selectorKind`, and `bareSelectorUnique`. | Up to 6 registry entries over 5 providers (including `""`). |
 | `I9c` | `SchemaAnalysis.leaves.has(prop)` equals `mentionsProp(paths, prop)`. | Dot-joined paths with `prop` length <= 4 and `prefix` length <= 6. |
+| `I9d` | `ProfileIndex` glob bucketing (`globsByProvider` and `globsByChar`) never misses a matching target string. | Non-empty literal prefixes before `*`, bounded lengths, including slash-containing model ids. |
 
 ## Known counterexamples (real code findings)
 
@@ -55,13 +56,14 @@ These properties are falsified on the current codebase and confirmed live agains
 ## Coverage record and maintenance
 
 - **Covered files and functions:**
-  - `config.ts`: `resolveProjectLayer`, `resolveGlobalLayer`, `resolveActiveLayer`, `readLayer`, `projectActiveProfiles`, `findProfile`
-  - `adapters.ts`: `ADAPTERS`, `matchesSchema`, `selectAdapter`, `normalizeSelector`, `collectNicobailonChain`
-  - `hooks.ts`: `isExplicitPerCallModel`, `handleBeforeSubagentSpawn`, `handleToolCall`
-  - `resolver.ts`: `parseSelector`, `hasRegistryModel`, `selectorKind`, `bareSelectorUnique`, `adapterAcceptsSelector`
+  - `config.ts`: `resolveProjectLayer`, `resolveGlobalLayer`, `resolveActiveLayer`, `readLayer`, `projectActiveProfiles`, `buildProfileIndex`, `findProfile`
+  - `adapters.ts`: `ADAPTERS`, `analyzeSchema`, `matchesSchemaAnalysis`, `matchesSchema`, `selectAdapter`, `normalizeSelector`, `collectArraySlots`
+  - `hooks.ts`: `isExplicitPerCallModel`, `handleBeforeSubagentSpawn`, `routeToolSlots`, `handleToolCall`
+  - `resolver.ts`: `parseSelector`, `hasEntry`, `selectorKind`, `bareSelectorUnique`, `adapterAcceptsSelector`
+  - `session.ts`: `tokenizeArgs`
   - `commands.ts`: `handleCommand`, `cmdSet`, `cmdRemove`, `cmdMove`, `cmdPresetRemove`, `cmdPresetRename`, `checkProfiles`
-  - `completions.ts`: `quoteArg`, `tokenizeCompletion`
-- **Last verified sync commit:** `d243227` (updated at the end of a change only after confirming the Z3 model and live probes match the code).
+  - `completions.ts`: `quoteArg`
+- **Last verified sync commit:** `4ceceef` (updated at the end of a change only after confirming the Z3 model and live probes match the code).
 
 When a check fails after a change:
 1. Inspect whether the code intentionally changed semantics or introduced a regression.

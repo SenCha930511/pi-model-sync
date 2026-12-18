@@ -713,6 +713,34 @@ def check_i9(mutate: str | None = None) -> list[tuple[bool, str]]:
     mentions_spec = z3.Or(constructed_path == prop_str, z3.SuffixOf(z3.Concat(z3.StringVal("."), prop_str), constructed_path))
     leaf_check = constructed_path == prop_str if mutate == "drop_leaf_check" else leaf_part == prop_str
     results.append(prove("I9c: SchemaAnalysis.leaves === mentionsProp(paths, prop)", s9c, leaf_check != mentions_spec))
+
+    # I9d: Glob prefix bucketing (globsByProvider / globsByChar) completeness
+    prov_pat = z3.String("prov_pat")
+    rest_pat = z3.String("rest_pat")
+    tail = z3.String("tail")
+    pat_prefix = z3.Concat(prov_pat, z3.StringVal("/"), rest_pat)
+    target = z3.Concat(pat_prefix, tail)
+    slash_idx = z3.IndexOf(target, z3.StringVal("/"), 0)
+    if mutate == "drop_provider_slash_check":
+        # Broken lookup that stops at a mismatched index when rest_pat has another '/'
+        slash_idx = z3.Length(prov_pat) + 1 + z3.IndexOf(rest_pat, z3.StringVal("/"), 0)
+    s9d = z3.Solver()
+    s9d.add(
+        z3.Length(prov_pat) >= 1,
+        z3.Length(prov_pat) <= 5,
+        z3.Not(z3.Contains(prov_pat, z3.StringVal("/"))),
+        z3.Length(rest_pat) <= 4,
+        z3.Length(tail) <= 6,
+    )
+    first_char_ok = z3.SubString(target, 0, 1) == z3.SubString(pat_prefix, 0, 1)
+    prov_bucket_ok = z3.And(slash_idx > 0, z3.SubString(target, 0, slash_idx) == prov_pat)
+    results.append(
+        prove(
+            "I9d: ProfileIndex glob bucketing (globsByProvider & globsByChar) never misses a matching target",
+            s9d,
+            z3.Not(z3.And(first_char_ok, prov_bucket_ok)),
+        )
+    )
     return results
 
 
@@ -838,6 +866,7 @@ def run_self_test() -> bool:
         ("I9a/last_exact_wins", lambda: check_i9("last_exact_wins")),
         ("I9b/ignore_empty_prov_guard", lambda: check_i9("ignore_empty_prov_guard")),
         ("I9c/drop_leaf_check", lambda: check_i9("drop_leaf_check")),
+        ("I9d/drop_provider_slash_check", lambda: check_i9("drop_provider_slash_check")),
     ]
     all_caught = True
     for label, fn in mutations:
