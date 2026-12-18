@@ -1,4 +1,5 @@
 import { ADAPTER_TOOL_NAMES, applyModelSpec, normalizeSelector, selectAdapter } from "./adapters";
+import type { ModelSpec } from "./adapters";
 import { findProfile, pickSubagentSelector, readConfig } from "./config";
 import type { CurrentModelRef } from "./config";
 import {
@@ -114,46 +115,52 @@ export function handleToolCall(
       }
       return;
     }
-    const resolutionCache = new Map<string, boolean | undefined>();
+    type SlotCheck = { ok: true; spec: ModelSpec } | { ok: false; tail: string; outcome: string };
+    const slotChecks = slots.length > 1 ? new Map<string, SlotCheck>() : undefined;
     let snapshot: RegistrySnapshot | undefined;
+    const validate = (selector: string): SlotCheck => {
+      const cached = slotChecks?.get(selector);
+      if (cached) return cached;
+      const run = (): SlotCheck => {
+        const spec = normalizeSelector(selector, adapter.dialect);
+        if (!spec) {
+          return { ok: false, tail: `cannot route ${adapter.label}; using its default model`, outcome: "skipped: selector not expressible in plugin dialect" };
+        }
+        if (!adapter.dialect.allowBareId) {
+          snapshot ??= createRegistrySnapshot();
+          if (selectorKind(ctx, spec.base, snapshot) !== "provider-id") {
+            return { ok: false, tail: `cannot route ${adapter.label}; using its default model`, outcome: "skipped: selector not confirmed as provider/id" };
+          }
+        }
+        if (adapter.dialect.uniqueBareId) {
+          snapshot ??= createRegistrySnapshot();
+          if (bareSelectorUnique(ctx, spec.base, snapshot, modelRef) === false) {
+            return { ok: false, tail: "the bare model id matches more than one provider; use provider/id", outcome: "skipped: bare id matches multiple providers" };
+          }
+        }
+        snapshot ??= createRegistrySnapshot();
+        if (selectorResolvable(ctx, spec.base, snapshot) === false) {
+          return { ok: false, tail: "using the default model for this subagent delegation", outcome: "skipped: selector unresolvable" };
+        }
+        return { ok: true, spec };
+      };
+      const result = run();
+      slotChecks?.set(selector, result);
+      return result;
+    };
     for (const slot of slots) {
       const selector = pickSubagentSelector(profile, slot.agentName);
       if (!selector) {
         logRoute(state, "tool", slot.agentName, "skipped: no selector for agent", { main: profile.main, adapter: adapter.id });
         continue;
       }
-      const reject = (tail: string, outcome: string): void => {
-        warnUnresolvableOnce(ctx, state, selector, tail);
-        logRoute(state, "tool", slot.agentName, outcome, { main: profile.main, selector, adapter: adapter.id });
-      };
-      const spec = normalizeSelector(selector, adapter.dialect);
-      if (!spec) {
-        reject(`cannot route ${adapter.label}; using its default model`, "skipped: selector not expressible in plugin dialect");
+      const check = validate(selector);
+      if (!check.ok) {
+        warnUnresolvableOnce(ctx, state, selector, check.tail);
+        logRoute(state, "tool", slot.agentName, check.outcome, { main: profile.main, selector, adapter: adapter.id });
         continue;
       }
-      if (!adapter.dialect.allowBareId) {
-        snapshot ??= createRegistrySnapshot();
-        if (selectorKind(ctx, spec.base, snapshot) !== "provider-id") {
-          reject(`cannot route ${adapter.label}; using its default model`, "skipped: selector not confirmed as provider/id");
-          continue;
-        }
-      }
-      if (adapter.dialect.uniqueBareId) {
-        snapshot ??= createRegistrySnapshot();
-        if (bareSelectorUnique(ctx, spec.base, snapshot, modelRef) === false) {
-          reject("the bare model id matches more than one provider; use provider/id", "skipped: bare id matches multiple providers");
-          continue;
-        }
-      }
-      if (!resolutionCache.has(spec.base)) {
-        snapshot ??= createRegistrySnapshot();
-        resolutionCache.set(spec.base, selectorResolvable(ctx, spec.base, snapshot));
-      }
-      if (resolutionCache.get(spec.base) === false) {
-        reject("using the default model for this subagent delegation", "skipped: selector unresolvable");
-        continue;
-      }
-      applyModelSpec(slot, spec, adapter.dialect);
+      applyModelSpec(slot, check.spec, adapter.dialect);
       logRoute(state, "tool", slot.agentName, "routed", { main: profile.main, selector, adapter: adapter.id });
     }
     // Mutate event.input in place and return undefined: upstream expects in-place mutation,

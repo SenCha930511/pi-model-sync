@@ -99,7 +99,8 @@ async function handleCommand(argsString: string, ctx: ExtensionContextLike, host
   const [sub, ...rest] = tokens.filter((t) => t.quoted || !allowed.has(t.value)).map((t) => t.value);
   if (hasFlag("--help") || hasFlag("-h")) return notify(ctx, sub === "preset" ? PRESET_USAGE : USAGE);
   const target = useProject ? getProjectConfigPath(ctx.cwd) : getGlobalConfigPath(ctx.cwd);
-  refreshSessionCache(ctx, host.state);
+  const snapshot = createRegistrySnapshot();
+  refreshSessionCache(ctx, host.state, undefined, snapshot);
   if (sub === undefined || sub === "list") {
     if (rest.length > 0) return notify(ctx, `Unexpected argument for list: ${rest[0]}\n${USAGE}`, "warning");
     return cmdList(ctx, host);
@@ -112,7 +113,7 @@ async function handleCommand(argsString: string, ctx: ExtensionContextLike, host
   if (sub === "preset") return handlePresetCommand(ctx, target, host, rest);
   if (sub === "show") {
     const a = trimmedArgs(rest, 0, 2);
-    return a ? cmdShow(ctx, host, a[0], a[1]) : notify(ctx, `Usage: /model-sync show [model] [agent]\n${USAGE}`, "warning");
+    return a ? cmdShow(ctx, host, snapshot, a[0], a[1]) : notify(ctx, `Usage: /model-sync show [model] [agent]\n${USAGE}`, "warning");
   }
   if (sub === "add" || sub === "move") {
     const a = trimmedArgs(rest, 2, 2);
@@ -153,7 +154,7 @@ async function handleCommand(argsString: string, ctx: ExtensionContextLike, host
   }
   if (sub === "doctor" || sub === "init") {
     if (rest.length > 0) return notify(ctx, `Usage: /model-sync ${sub}`, "warning");
-    return sub === "doctor" ? cmdDoctor(ctx, host) : cmdInit(ctx, useProject ? target : resolveActiveLayer(ctx.cwd).path, host);
+    return sub === "doctor" ? cmdDoctor(ctx, host, snapshot) : cmdInit(ctx, useProject ? target : resolveActiveLayer(ctx.cwd).path, host);
   }
   notify(ctx, USAGE);
 }
@@ -596,7 +597,13 @@ function describeSelector(
     : ` (${hostText}; plugins: ${accepted.join(", ")})`;
 }
 
-function cmdShow(ctx: ExtensionContextLike, host: CommandHost, modelArg?: string, agentArg?: string): void {
+function cmdShow(
+  ctx: ExtensionContextLike,
+  host: CommandHost,
+  snapshot: RegistrySnapshot,
+  modelArg?: string,
+  agentArg?: string,
+): void {
   let requestedRefs: CurrentModelRef[] | undefined;
   let requestedDisplay: string | undefined;
   if (modelArg !== undefined) {
@@ -620,7 +627,6 @@ function cmdShow(ctx: ExtensionContextLike, host: CommandHost, modelArg?: string
   }
   lines.push(`Matched profile: main=${profile.main}`);
   if (profile.agentMatch === "case-insensitive") lines.push("Agent matching: case-insensitive");
-  const snapshot = createRegistrySnapshot();
   const adapters = installedAdapters(readToolInfos(host.pi));
   if (agentArg !== undefined) {
     const selector = pickSubagentSelector(profile, agentArg);
@@ -729,10 +735,26 @@ function checkProfiles(
   preset: string,
   profiles: Profile[],
   installed: SubagentAdapter[] | undefined,
+  installedIds: string,
   snapshot: RegistrySnapshot,
+  resolvableCache: Map<string, boolean | undefined>,
+  acceptsCache: Map<string, boolean>,
   issues: Set<string>,
 ): void {
   const currentRef = currentModelRef(ctx);
+  const checkResolvable = (selector: string): boolean | undefined => {
+    if (!resolvableCache.has(selector)) resolvableCache.set(selector, selectorResolvable(ctx, selector, snapshot));
+    return resolvableCache.get(selector);
+  };
+  const checkAccepted = (selector: string, adapter: SubagentAdapter, ref: CurrentModelRef): boolean => {
+    const key = `${adapter.id}\0${selector}\0${ref.provider}`;
+    let ok = acceptsCache.get(key);
+    if (ok === undefined) {
+      ok = adapterAcceptsSelector(ctx, selector, adapter, snapshot, ref);
+      acceptsCache.set(key, ok);
+    }
+    return ok;
+  };
   for (let index = 0; index < profiles.length; index += 1) {
     const profile = profiles[index]!;
     const parsed = parseSelector(profile.main);
@@ -761,16 +783,11 @@ function checkProfiles(
     }
     const selectors = typeof profile.subagents === "string" ? [profile.subagents] : Object.values(profile.subagents);
     for (const selector of selectors) {
-      if (selectorResolvable(ctx, selector, snapshot) === false) {
+      if (checkResolvable(selector) === false) {
         issues.add(`Preset "${preset}" selector "${selector}" cannot be resolved by this host.`);
       }
-      if (
-        installed &&
-        installed.length > 0 &&
-        !installed.some((a) => refs.every((r) => adapterAcceptsSelector(ctx, selector, a, snapshot, r)))
-      ) {
-        const ids = installed.map((a) => a.id).join(", ");
-        issues.add(`Preset "${preset}" selector "${selector}" is not accepted by any installed plugin for tool calls (${ids}).`);
+      if (installed && installed.length > 0 && !installed.some((a) => refs.every((r) => checkAccepted(selector, a, r)))) {
+        issues.add(`Preset "${preset}" selector "${selector}" is not accepted by any installed plugin for tool calls (${installedIds}).`);
       }
     }
     if (typeof profile.subagents !== "string") {
@@ -790,13 +807,15 @@ function checkProfiles(
   }
 }
 
-function cmdDoctor(ctx: ExtensionContextLike, host: CommandHost): void {
+function cmdDoctor(ctx: ExtensionContextLike, host: CommandHost, snapshot: RegistrySnapshot): void {
   const active = resolveActiveLayer(ctx.cwd);
   const layers = [{ label: active.layer, path: active.path }];
   const otherPath = active.layer === "project" ? getGlobalConfigPath(ctx.cwd) : getProjectConfigPath(ctx.cwd);
   if (otherPath !== active.path) layers.push({ label: active.layer === "project" ? "global" : "project", path: otherPath });
   const installed = installedAdapters(readToolInfos(host.pi));
-  const snapshot = createRegistrySnapshot();
+  const installedIds = installed && installed.length > 0 ? installed.map((a) => a.id).join(", ") : "";
+  const resolvableCache = new Map<string, boolean | undefined>();
+  const acceptsCache = new Map<string, boolean>();
   const issues = new Set<string>();
   const lines = ["pi-model-sync doctor"];
   let activeRead: LayerRead | undefined;
@@ -821,7 +840,17 @@ function cmdDoctor(ctx: ExtensionContextLike, host: CommandHost): void {
       if (projected.warning) layerIssues.add(projected.warning);
       for (const w of read.warnings) layerIssues.add(w);
       for (const name of names) {
-        checkProfiles(ctx, name, getPresetProfiles(read.config, name) ?? [], installed, snapshot, layerIssues);
+        checkProfiles(
+          ctx,
+          name,
+          getPresetProfiles(read.config, name) ?? [],
+          installed,
+          installedIds,
+          snapshot,
+          resolvableCache,
+          acceptsCache,
+          layerIssues,
+        );
       }
     }
     for (const issue of layerIssues) issues.add(`[${layer.label}] ${issue}`);
