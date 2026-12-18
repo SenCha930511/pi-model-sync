@@ -1,25 +1,15 @@
 /**
- * Subagent plugin adapters: identify the registered tool behind a `tool_call`, split
- * its input into injectable call slots, and translate a profile selector into that
- * plugin's model dialect. Pure functions; no host imports, no I/O, no globals.
- *
- * Detection is two-stage. The registered tool schema (`pi.getAllTools()`) narrows the
- * set of installed plugins, then the call shape picks the adapter that handles this
- * input. A host without `getAllTools()` falls back to call shape alone. Adapters only
- * claim a call when they can actually inject into it, so an explicit model, a resume,
- * or a management action yields no slot and therefore no adapter.
+ * Subagent plugin adapters: schema detection, slot collection, and selector dialect translation.
  */
 
 export type ThinkingMode = "suffix" | "field" | "none";
 
-/** How a plugin accepts a `:level` suffix and which fields it reads. */
 export interface SelectorDialect {
   thinking: ThinkingMode;
   thinkingField?: string;
   allowAlias: boolean;
   allowGlob: boolean;
   allowBareId: boolean;
-  /** A bare id is only usable when exactly one provider exposes it (nicobailon). */
   uniqueBareId?: boolean;
 }
 
@@ -42,11 +32,8 @@ export interface SubagentAdapter {
   id: string;
   label: string;
   toolNames: readonly string[];
-  /** Property paths (dot-joined from the schema root) that must all be present. */
   requiredProps: readonly string[];
-  /** Property names that disqualify the fingerprint at any depth. */
   forbiddenProps: readonly string[];
-  /** Without a schema, at least one of these must be present to claim the call. */
   fallbackProps: readonly string[];
   dialect: SelectorDialect;
   collect(input: Record<string, unknown>): CallSlot[];
@@ -57,7 +44,6 @@ export type AdapterSelection =
   | { kind: "ambiguous"; adapters: readonly SubagentAdapter[] }
   | { kind: "none" };
 
-/** Upstream pi's ThinkingLevel set; a selector suffix outside it is part of the id. */
 export const THINKING_LEVELS: ReadonlySet<string> = new Set([
   "off",
   "minimal",
@@ -78,96 +64,70 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/** A resume flag is set when it is anything other than absent, null, false, or "". */
-function isSet(value: unknown): boolean {
-  return value !== undefined && value !== null && value !== false && value !== "";
-}
-
-function collectMjakl(input: Record<string, unknown>): CallSlot[] {
-  const calls = input.calls;
-  if (!Array.isArray(calls)) return [];
-  const slots: CallSlot[] = [];
-  for (const call of calls) {
-    if (!isRecord(call)) continue;
-    const agentName = nonBlank(call.agent);
-    if (!agentName || nonBlank(call.model)) continue;
-    slots.push({ record: call, agentName });
-  }
-  return slots;
-}
-
-function collectNicobailonTasks(value: unknown, slots: CallSlot[]): void {
+function collectArraySlots(value: unknown, slots: CallSlot[], fallbackAgent?: string, requireTask = false): void {
   if (!Array.isArray(value)) return;
   for (const item of value) {
     if (!isRecord(item)) continue;
-    const agentName = nonBlank(item.agent);
-    if (!agentName || !nonBlank(item.task) || nonBlank(item.model)) continue;
+    if (Array.isArray(item.parallel)) {
+      collectArraySlots(item.parallel, slots, fallbackAgent, requireTask);
+      continue;
+    }
+    const agentName = nonBlank(item.agent) ?? fallbackAgent;
+    if (!agentName || (requireTask && !nonBlank(item.task)) || nonBlank(item.model)) continue;
     slots.push({ record: item, agentName });
   }
 }
 
-function collectNicobailonChain(value: unknown, slots: CallSlot[]): void {
-  if (!Array.isArray(value)) return;
-  for (const step of value) {
-    if (!isRecord(step)) continue;
-    if (Array.isArray(step.parallel)) {
-      collectNicobailonChain(step.parallel, slots);
-      continue;
-    }
-    const agentName = nonBlank(step.agent);
-    if (!agentName || nonBlank(step.model)) continue;
-    slots.push({ record: step, agentName });
-  }
-}
-
-function collectNicobailon(input: Record<string, unknown>): CallSlot[] {
-  if (nonBlank(input.action)) return [];
-  if (nonBlank(input.model)) return [];
-  if (isRecord(input.options) && nonBlank(input.options.model)) return [];
-  const workflow = input.workflow;
-  if (workflow === true || nonBlank(workflow)) {
-    // A workflow script spawns its own children; the top-level model is the only seam
-    // and becomes their default. Their explicit per-child model still wins.
-    return [{ record: input, agentName: "*" }];
-  }
+function collectMjakl(input: Record<string, unknown>): CallSlot[] {
   const slots: CallSlot[] = [];
-  const agentName = nonBlank(input.agent);
-  if (agentName) slots.push({ record: input, agentName });
-  collectNicobailonTasks(input.tasks, slots);
-  collectNicobailonChain(input.chain, slots);
+  collectArraySlots(input.calls, slots);
   return slots;
 }
 
-/** @tintinweb/pi-subagents `Agent` and its @gotgenes fork `subagent`. */
+function collectNicobailon(input: Record<string, unknown>): CallSlot[] {
+  if (nonBlank(input.action) || nonBlank(input.model)) return [];
+  if (isRecord(input.options) && nonBlank(input.options.model)) return [];
+  if (input.workflow === true || nonBlank(input.workflow)) return [{ record: input, agentName: "*" }];
+  const slots: CallSlot[] = [];
+  const agentName = nonBlank(input.agent);
+  if (agentName) slots.push({ record: input, agentName });
+  collectArraySlots(input.tasks, slots, undefined, true);
+  collectArraySlots(input.chain, slots);
+  return slots;
+}
+
 function collectClaudeStyle(input: Record<string, unknown>): CallSlot[] {
-  if (isSet(input.resume) || nonBlank(input.model)) return [];
+  const r = input.resume;
+  if ((r !== undefined && r !== null && r !== false && r !== "") || nonBlank(input.model)) return [];
   const agentName = nonBlank(input.subagent_type);
-  if (!agentName || !nonBlank(input.prompt)) return [];
-  return [{ record: input, agentName }];
+  return agentName && nonBlank(input.prompt) ? [{ record: input, agentName }] : [];
 }
 
 function collectHazat(input: Record<string, unknown>): CallSlot[] {
-  if (nonBlank(input.resumeSessionId) || nonBlank(input.model)) return [];
-  if (!nonBlank(input.name) || !nonBlank(input.task)) return [];
+  if (nonBlank(input.resumeSessionId) || nonBlank(input.model) || !nonBlank(input.name) || !nonBlank(input.task)) {
+    return [];
+  }
   return [{ record: input, agentName: nonBlank(input.agent) ?? "*" }];
 }
 
 function collectEdxeth(input: Record<string, unknown>): CallSlot[] {
   if (nonBlank(input.model)) return [];
-  const children = input.children;
-  if (Array.isArray(children) && children.length > 0) {
+  if (Array.isArray(input.children) && input.children.length > 0) {
     const slots: CallSlot[] = [];
-    for (const child of children) {
-      if (!isRecord(child)) continue;
-      const agentName = nonBlank(child.agent) ?? "*";
-      if (nonBlank(child.model)) continue;
-      slots.push({ record: child, agentName });
-    }
+    collectArraySlots(input.children, slots, "*");
     return slots;
   }
   if (!nonBlank(input.task) || !nonBlank(input.title)) return [];
   return [{ record: input, agentName: nonBlank(input.agent) ?? "*" }];
 }
+
+const FIELD_DIALECT: SelectorDialect = {
+  thinking: "field",
+  thinkingField: "thinking",
+  allowAlias: false,
+  allowGlob: false,
+  allowBareId: true,
+};
 
 export const ADAPTERS: readonly SubagentAdapter[] = [
   {
@@ -177,8 +137,6 @@ export const ADAPTERS: readonly SubagentAdapter[] = [
     requiredProps: ["calls", "calls.model"],
     forbiddenProps: ["subagent_type", "workflow", "name", "children", "tasks", "chain"],
     fallbackProps: ["calls"],
-    // Unchanged legacy behavior: the selector is passed through verbatim and the host
-    // or child process resolves aliases, globs, and the :level suffix.
     dialect: { thinking: "suffix", allowAlias: true, allowGlob: true, allowBareId: true },
     collect: collectMjakl,
   },
@@ -189,13 +147,7 @@ export const ADAPTERS: readonly SubagentAdapter[] = [
     requiredProps: ["agent", "task", "workflow", "action", "options", "model"],
     forbiddenProps: ["calls", "subagent_type", "children", "resumeSessionId"],
     fallbackProps: ["options", "workflow", "tasks", "chain", "action"],
-    dialect: {
-      thinking: "suffix",
-      allowAlias: false,
-      allowGlob: false,
-      allowBareId: true,
-      uniqueBareId: true,
-    },
+    dialect: { thinking: "suffix", allowAlias: false, allowGlob: false, allowBareId: true, uniqueBareId: true },
     collect: collectNicobailon,
   },
   {
@@ -205,7 +157,7 @@ export const ADAPTERS: readonly SubagentAdapter[] = [
     requiredProps: ["prompt", "subagent_type", "model", "thinking"],
     forbiddenProps: ["calls", "workflow", "children", "tasks", "chain"],
     fallbackProps: ["subagent_type"],
-    dialect: { thinking: "field", thinkingField: "thinking", allowAlias: false, allowGlob: false, allowBareId: true },
+    dialect: FIELD_DIALECT,
     collect: collectClaudeStyle,
   },
   {
@@ -215,7 +167,7 @@ export const ADAPTERS: readonly SubagentAdapter[] = [
     requiredProps: ["prompt", "subagent_type", "model"],
     forbiddenProps: ["calls", "workflow", "children", "tasks", "chain"],
     fallbackProps: ["subagent_type"],
-    dialect: { thinking: "field", thinkingField: "thinking", allowAlias: false, allowGlob: false, allowBareId: true },
+    dialect: FIELD_DIALECT,
     collect: collectClaudeStyle,
   },
   {
@@ -225,8 +177,7 @@ export const ADAPTERS: readonly SubagentAdapter[] = [
     requiredProps: ["name", "task", "interactive", "resumeSessionId", "model"],
     forbiddenProps: ["subagent_type", "calls", "children", "workflow"],
     fallbackProps: ["interactive", "resumeSessionId"],
-    // The plugin appends its own `:thinking` from agent frontmatter; a suffix here
-    // would produce `model:level:level`, so strip it and inject the base only.
+    // hazat appends its own `:thinking` from agent frontmatter; strip ours to avoid `model:level:level`.
     dialect: { thinking: "none", allowAlias: false, allowGlob: false, allowBareId: true },
     collect: collectHazat,
   },
@@ -237,18 +188,14 @@ export const ADAPTERS: readonly SubagentAdapter[] = [
     requiredProps: ["name", "task", "title", "children", "model"],
     forbiddenProps: ["subagent_type", "calls", "workflow"],
     fallbackProps: ["title", "children"],
-    // This plugin wants an exact provider/model id; a bare id is skipped rather than
-    // guessed, because the wrong provider would be worse than default routing.
-    dialect: { thinking: "field", thinkingField: "thinking", allowAlias: false, allowGlob: false, allowBareId: false },
+    dialect: { ...FIELD_DIALECT, allowBareId: false },
     collect: collectEdxeth,
   },
 ];
 
-export const ADAPTER_TOOL_NAMES: ReadonlySet<string> = new Set(
-  ADAPTERS.flatMap((adapter) => adapter.toolNames),
-);
+export const ADAPTER_TOOL_NAMES: ReadonlySet<string> = new Set(ADAPTERS.flatMap((adapter) => adapter.toolNames));
 
-/** RFC 6901: ~1 is an escaped /, ~0 an escaped ~, and numeric segments index arrays. */
+// RFC 6901 JSON Pointer resolution: ~1 = /, ~0 = ~, canonical non-negative integers index arrays.
 function resolveSchemaRef(ref: string, root: Record<string, unknown>): unknown {
   if (!ref.startsWith("#/")) return undefined;
   let current: unknown = root;
@@ -277,26 +224,20 @@ function collectSchemaProps(
 ): void {
   if (!isRecord(schema) || depth > 8) return;
   const document = root ?? schema;
-  const ref = schema.$ref;
-  if (typeof ref === "string") {
-    // A $ref expands its target at the referencing position, so a wrapped object's
-    // properties stay nested while a zod-style property ref stays top-level.
-    const target = resolveSchemaRef(ref, document);
+  if (typeof schema.$ref === "string") {
+    const target = resolveSchemaRef(schema.$ref, document);
     if (target) collectSchemaProps(target, into, depth + 1, document, prefix);
   }
-  const properties = schema.properties;
-  if (isRecord(properties)) {
-    for (const [key, value] of Object.entries(properties)) {
+  if (isRecord(schema.properties)) {
+    for (const [key, value] of Object.entries(schema.properties)) {
       const path = prefix ? `${prefix}.${key}` : key;
       into.add(path);
       collectSchemaProps(value, into, depth + 1, document, path);
     }
   }
-  // Array items and union branches belong to their property, not a new path segment.
-  const items = schema.items;
-  if (isRecord(items)) collectSchemaProps(items, into, depth + 1, document, prefix);
-  else if (Array.isArray(items)) {
-    for (const item of items) collectSchemaProps(item, into, depth + 1, document, prefix);
+  if (isRecord(schema.items)) collectSchemaProps(schema.items, into, depth + 1, document, prefix);
+  else if (Array.isArray(schema.items)) {
+    for (const item of schema.items) collectSchemaProps(item, into, depth + 1, document, prefix);
   }
   for (const key of ["anyOf", "oneOf", "allOf"]) {
     const branches = schema[key];
@@ -304,8 +245,7 @@ function collectSchemaProps(
       for (const branch of branches) collectSchemaProps(branch, into, depth + 1, document, prefix);
     }
   }
-  // $defs/$definitions are intentionally not walked here: an unreferenced
-  // definition must not satisfy a required path (decision 21).
+  // Unreferenced $defs/$definitions are not walked: definitions alone must not satisfy fingerprints.
 }
 
 export function schemaProps(info: ToolInfoLike): Set<string> {
@@ -314,7 +254,6 @@ export function schemaProps(info: ToolInfoLike): Set<string> {
   return props;
 }
 
-/** A forbidden name disqualifies at any depth (last path segment). */
 function mentionsProp(props: ReadonlySet<string>, name: string): boolean {
   if (props.has(name)) return true;
   for (const path of props) {
@@ -337,39 +276,24 @@ export function selectAdapter(
 ): AdapterSelection {
   const candidates = ADAPTERS.filter((adapter) => adapter.toolNames.includes(toolName));
   if (candidates.length === 0) return { kind: "none" };
-  const infos = tools ? tools.filter((info) => info.name === toolName) : [];
-  const infoProps = infos.map((info) => schemaProps(info));
+  const infoProps = (tools ?? []).filter((info) => info.name === toolName).map((info) => schemaProps(info));
   const installed =
     infoProps.length === 0
       ? []
       : candidates.filter((adapter) => infoProps.some((props) => matchesSchema(adapter, props)));
-  // Schema drift or a host without getAllTools(): fall back to the call shape. The
-  // fallback props keep an ambiguous shape ({agent, task} alone) from claiming a tool
-  // that may belong to an unsupported plugin with additionalProperties: false.
   const pool =
     installed.length > 0
       ? installed
-      : candidates.filter((adapter) =>
-          adapter.fallbackProps.some((prop) => Object.hasOwn(input, prop)),
-        );
+      : candidates.filter((adapter) => adapter.fallbackProps.some((prop) => Object.hasOwn(input, prop)));
   const matched: Array<{ adapter: SubagentAdapter; slots: CallSlot[] }> = [];
   for (const adapter of pool) {
     const slots = adapter.collect(input);
     if (slots.length > 0) matched.push({ adapter, slots });
   }
-  if (matched.length === 1) {
-    const only = matched[0];
-    if (only) return { kind: "match", adapter: only.adapter, slots: only.slots };
-  }
-  if (matched.length === 0) return { kind: "none" };
-  return { kind: "ambiguous", adapters: matched.map((entry) => entry.adapter) };
+  if (matched.length === 1) return { kind: "match", adapter: matched[0]!.adapter, slots: matched[0]!.slots };
+  return matched.length === 0 ? { kind: "none" } : { kind: "ambiguous", adapters: matched.map((e) => e.adapter) };
 }
 
-/**
- * Translate a profile selector into the adapter's dialect. `undefined` means the
- * selector cannot be expressed for this plugin; the caller warns and leaves the
- * plugin's default routing in place.
- */
 export function normalizeSelector(selector: string, dialect: SelectorDialect): ModelSpec | undefined {
   let base = selector.trim();
   if (!base) return undefined;
@@ -380,18 +304,14 @@ export function normalizeSelector(selector: string, dialect: SelectorDialect): M
   let thinking: string | undefined;
   if (suffix && THINKING_LEVELS.has(suffix) && dialect.thinking !== "suffix") {
     base = base.slice(0, colon);
-    // Field dialects move the level to its own property; "none" strips it;
-    // "suffix" dialects keep it inside the id (checked above, base untouched).
     if (dialect.thinking === "field") thinking = suffix;
   }
   if (!dialect.allowBareId && !base.includes("/")) return undefined;
   return thinking === undefined ? { base } : { base, thinking };
 }
 
-/** Write the model (and the split thinking level, when the plugin has a field). */
 export function applyModelSpec(slot: CallSlot, spec: ModelSpec, dialect: SelectorDialect): void {
   slot.record.model = spec.base;
   if (dialect.thinking !== "field" || !spec.thinking || !dialect.thinkingField) return;
-  const field = dialect.thinkingField;
-  if (!nonBlank(slot.record[field])) slot.record[field] = spec.thinking;
+  if (!nonBlank(slot.record[dialect.thinkingField])) slot.record[dialect.thinkingField] = spec.thinking;
 }

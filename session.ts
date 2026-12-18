@@ -1,13 +1,11 @@
 /**
- * Per-session state. The host calls the extension factory once per session, so these
- * sets and buffers live in the factory closure instead of module scope. Two sessions
- * in one process do not share warning dedupe or temporary routing choices.
+ * Per-session mutable state.
  */
 
-import { availableModelIds, formatModelRef, toModelRef } from "./resolver";
-import type { ExtensionContextLike, NotifyLevel } from "./resolver";
 import type { SubagentAdapter } from "./adapters";
 import type { SessionSelection } from "./config";
+import { availableModelIds, formatModelRef, toModelRef } from "./resolver";
+import type { ExtensionContextLike, NotifyLevel } from "./resolver";
 
 export const ROUTE_LOG_LIMIT = 50;
 
@@ -25,7 +23,6 @@ export interface SessionState {
   warnedSelectors: Set<string>;
   warnedAdapterConflicts: Set<string>;
   routeLog: RouteLogEntry[];
-  /** In-memory preset override; never written to disk. */
   presetOverride?: string;
   paused: boolean;
   cwd?: string;
@@ -49,68 +46,55 @@ export function sessionSelection(state: SessionState): SessionSelection {
   return state.presetOverride === undefined ? {} : { preset: state.presetOverride };
 }
 
-export function recordRoute(state: SessionState, entry: RouteLogEntry): void {
-  state.routeLog.push(entry);
+export function logRoute(
+  state: SessionState,
+  path: "spawn" | "tool",
+  agent: string,
+  outcome: string,
+  extra?: { main?: string; selector?: string; adapter?: string },
+): void {
+  state.routeLog.push({ at: Date.now(), path, agent, outcome, ...extra });
   if (state.routeLog.length > ROUTE_LOG_LIMIT) state.routeLog.shift();
 }
 
-export function notify(
-  ctx: ExtensionContextLike,
-  message: string,
-  level: NotifyLevel = "info",
-): void {
-  if (ctx.ui && typeof ctx.ui.notify === "function") {
-    ctx.ui.notify(message, level);
-  }
+export function notify(ctx: ExtensionContextLike, message: string, level: NotifyLevel = "info"): void {
+  if (ctx.ui && typeof ctx.ui.notify === "function") ctx.ui.notify(message, level);
 }
 
-/** Decision 4 helper: one-time TUI warning for a selector that failed to resolve.
- * The set is bounded so long sessions stay lean. */
-export function warnUnresolvableOnce(
-  ctx: ExtensionContextLike,
-  state: SessionState,
-  selector: string,
-  tail: string,
-): void {
-  if (ctx.mode !== "tui" || state.warnedSelectors.has(selector)) return;
-  if (state.warnedSelectors.size >= 256) state.warnedSelectors.clear();
-  state.warnedSelectors.add(selector);
-  notify(
+function warnOnce(ctx: ExtensionContextLike, seen: Set<string>, limit: number, key: string, message: string): void {
+  if (ctx.mode !== "tui" || seen.has(key)) return;
+  if (seen.size >= limit) seen.clear();
+  seen.add(key);
+  notify(ctx, message, "warning");
+}
+
+export function warnUnresolvableOnce(ctx: ExtensionContextLike, state: SessionState, selector: string, tail: string): void {
+  warnOnce(
     ctx,
+    state.warnedSelectors,
+    256,
+    selector,
     `pi-model-sync: selector "${selector}" could not be resolved to an available model; ${tail}`,
-    "warning",
   );
 }
 
-/** Adapter conflicts are a setup problem, not a per-call one: warn once per tool + set.
- * The set is bounded so long sessions stay lean. */
 export function warnAdapterConflictOnce(
   ctx: ExtensionContextLike,
   state: SessionState,
   toolName: string,
   adapters: readonly SubagentAdapter[],
 ): void {
-  if (ctx.mode !== "tui") return;
   const ids = adapters.map((adapter) => adapter.id);
-  const key = `${toolName}:${[...ids].sort().join(",")}`;
-  if (state.warnedAdapterConflicts.has(key)) return;
-  if (state.warnedAdapterConflicts.size >= 64) state.warnedAdapterConflicts.clear();
-  state.warnedAdapterConflicts.add(key);
-  notify(
+  warnOnce(
     ctx,
-    `pi-model-sync: tool "${toolName}" matches multiple subagent adapters (${ids.join(
-      ", ",
-    )}); skipping model injection`,
-    "warning",
+    state.warnedAdapterConflicts,
+    64,
+    `${toolName}:${[...ids].sort().join(",")}`,
+    `pi-model-sync: tool "${toolName}" matches multiple subagent adapters (${ids.join(", ")}); skipping model injection`,
   );
 }
 
-/** Cache the session cwd and authenticated model ids for completion (which has no ctx). */
-export function refreshSessionCache(
-  ctx: ExtensionContextLike,
-  state: SessionState,
-  selected?: unknown,
-): void {
+export function refreshSessionCache(ctx: ExtensionContextLike, state: SessionState, selected?: unknown): void {
   state.cwd = ctx.cwd;
   const ids = availableModelIds(ctx);
   const selectedRef = toModelRef(selected);
@@ -128,11 +112,7 @@ export function statusText(state: SessionState, activePreset: string | undefined
   return activePreset ? `active: ${activePreset}` : "active: none";
 }
 
-export function applyStatus(
-  ctx: ExtensionContextLike,
-  state: SessionState,
-  text: string | undefined,
-): void {
+export function applyStatus(ctx: ExtensionContextLike, state: SessionState, text: string | undefined): void {
   if (!ctx.ui || typeof ctx.ui.setStatus !== "function") return;
   ctx.ui.setStatus("pi-model-sync", text);
   state.statusVisible = text !== undefined;
