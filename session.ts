@@ -1,5 +1,5 @@
 /**
- * Per-session mutable state.
+ * Per-session mutable state and shared argument tokenizer.
  */
 
 import type { SubagentAdapter } from "./adapters";
@@ -17,6 +17,12 @@ export interface RouteLogEntry {
   selector?: string;
   adapter?: string;
   outcome: string;
+}
+
+export interface ParsedToken {
+  value: string;
+  start: number;
+  quoted: boolean;
 }
 
 export interface SessionState {
@@ -116,4 +122,44 @@ export function applyStatus(ctx: ExtensionContextLike, state: SessionState, text
   if (!ctx.ui || typeof ctx.ui.setStatus !== "function") return;
   ctx.ui.setStatus("pi-model-sync", text);
   state.statusVisible = text !== undefined;
+}
+
+export function tokenizeArgs(input: string): ParsedToken[] | null {
+  const tokens: ParsedToken[] = [];
+  let current = "";
+  let start = -1;
+  let quote: "'" | '"' | null = null;
+  let quoted = false;
+  for (let index = 0; index < input.length; index += 1) {
+    const char = input[index]!;
+    if (quote !== null) {
+      if (char === quote) {
+        quote = null;
+        quoted = true;
+      } else {
+        current += char;
+      }
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      if (start < 0) start = index;
+      quote = char;
+      quoted = true;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      if (start >= 0) {
+        tokens.push({ value: current, start, quoted });
+        current = "";
+        start = -1;
+        quoted = false;
+      }
+      continue;
+    }
+    if (start < 0) start = index;
+    current += char;
+  }
+  if (quote !== null) return null;
+  if (start >= 0) tokens.push({ value: current, start, quoted });
+  return tokens;
 }

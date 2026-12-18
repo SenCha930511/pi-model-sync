@@ -1,9 +1,3 @@
-/**
- * `/model-sync` argument completion. The host callback has no context object, so the
- * session caches its cwd and authenticated model ids; completion falls back to
- * process.cwd() only when no session has been observed yet.
- */
-
 import {
   findProfile,
   getGlobalConfigPath,
@@ -15,8 +9,9 @@ import {
   resolveActiveLayer,
   summarizeSubagents,
 } from "./config";
+import type { EffectiveConfig } from "./config";
 import { parseSelector, selectorRefs } from "./resolver";
-import { sessionSelection } from "./session";
+import { sessionSelection, tokenizeArgs } from "./session";
 import type { SessionState } from "./session";
 
 export interface ArgumentCompletion {
@@ -53,433 +48,253 @@ const PRESET_COMPLETIONS: ArgumentCompletion[] = [
   { value: "preset help", label: "help", description: "Show the preset usage" },
 ];
 
-const POSITION_DESCRIPTIONS: Record<string, string> = {
-  top: "Move to the top",
-  bottom: "Move to the bottom",
-  up: "Move up one position",
-  down: "Move down one position",
-};
+const MOVE_POSITIONS: ReadonlyArray<readonly [string, string]> = [
+  ["top", "Move to the top"],
+  ["bottom", "Move to the bottom"],
+  ["up", "Move up one position"],
+  ["down", "Move down one position"],
+];
 
 interface CompletionContext {
   current: string;
-  /** The token being completed was quoted, so it is a value and never an option. */
   currentQuoted: boolean;
   beforeCurrent: string;
   commandTokens: string[];
   projectFlagInTokens: boolean;
   useProject: boolean;
-  /** An unquoted option the command parser rejects; --project/--help/-h are allowed. */
   unknownOption: boolean;
   hasHelpFlag: boolean;
-  /** A completed blank argument (""), which every subcommand rejects. */
   blankToken: boolean;
 }
 
-interface CompletionToken {
-  value: string;
-  start: number;
-  quoted: boolean;
-}
-
-function tokenizeCompletion(input: string): CompletionToken[] | null {
-  const tokens: CompletionToken[] = [];
-  let current = "";
-  let start = -1;
-  let quote: "'" | '"' | null = null;
-  let quoted = false;
-  for (let index = 0; index < input.length; index += 1) {
-    const char = input[index]!;
-    if (quote !== null) {
-      if (char === quote) {
-        quote = null;
-        quoted = true;
-      } else {
-        current += char;
-      }
-      continue;
-    }
-    if (char === "'" || char === '"') {
-      if (start < 0) start = index;
-      quote = char;
-      quoted = true;
-      continue;
-    }
-    if (/\s/.test(char)) {
-      if (start >= 0) {
-        tokens.push({ value: current, start, quoted });
-        current = "";
-        start = -1;
-        quoted = false;
-      }
-      continue;
-    }
-    if (start < 0) start = index;
-    current += char;
-  }
-  if (quote !== null) return null;
-  if (start >= 0) tokens.push({ value: current, start, quoted });
-  return tokens;
-}
-
-function parseCompletionContext(argumentPrefix: string): CompletionContext | null {
-  const tokens = tokenizeCompletion(argumentPrefix);
+function parseContext(prefix: string): CompletionContext | null {
+  const tokens = tokenizeArgs(prefix);
   if (!tokens) return null;
-  const hasTrailingSpace = /\s$/.test(argumentPrefix);
+  const trailing = /\s$/.test(prefix);
   const last = tokens[tokens.length - 1];
-  const current = hasTrailingSpace ? "" : last?.value ?? "";
-  const currentQuoted = !hasTrailingSpace && last?.quoted === true;
-  if (!hasTrailingSpace && last) tokens.pop();
-  const projectFlagInTokens = tokens.some((token) => !token.quoted && token.value === "--project");
-  const useProject = projectFlagInTokens || (current === "--project" && !currentQuoted);
-  const commandTokens = tokens
-    .filter((token) => token.quoted || token.value !== "--project")
-    .map((token) => token.value);
-  const beforeCurrent = hasTrailingSpace ? argumentPrefix : last ? argumentPrefix.slice(0, last.start) : argumentPrefix;
-  const unknownOption = tokens.some(
-    (token) =>
-      !token.quoted &&
-      token.value.startsWith("-") &&
-      token.value !== "--project" &&
-      token.value !== "--help" &&
-      token.value !== "-h",
-  );
-  const hasHelpFlag = tokens.some(
-    (token) => !token.quoted && (token.value === "--help" || token.value === "-h"),
-  );
-  // A popped blank token is always a closed "" pair, and every subcommand rejects it.
-  const blankToken =
-    tokens.some((token) => token.value.trim() === "") ||
-    (currentQuoted && current.trim() === "");
+  const current = trailing ? "" : last?.value ?? "";
+  const currentQuoted = !trailing && last?.quoted === true;
+  if (!trailing && last) tokens.pop();
+  const projectFlagInTokens = tokens.some((t) => !t.quoted && t.value === "--project");
   return {
     current,
     currentQuoted,
-    beforeCurrent,
-    commandTokens,
+    beforeCurrent: trailing ? prefix : last ? prefix.slice(0, last.start) : prefix,
+    commandTokens: tokens.filter((t) => t.quoted || t.value !== "--project").map((t) => t.value),
     projectFlagInTokens,
-    useProject,
-    unknownOption,
-    hasHelpFlag,
-    blankToken,
+    useProject: projectFlagInTokens || (current === "--project" && !currentQuoted),
+    unknownOption: tokens.some((t) => !t.quoted && t.value.startsWith("-") && t.value !== "--project" && t.value !== "--help" && t.value !== "-h"),
+    hasHelpFlag: tokens.some((t) => !t.quoted && (t.value === "--help" || t.value === "-h")),
+    blankToken: tokens.some((t) => t.value.trim() === "") || (currentQuoted && current.trim() === ""),
   };
 }
 
-/** Append a typed --project flag, keeping any trailing space for the next argument. */
-function withProject(value: string, context: CompletionContext): string {
-  if (!context.useProject) return value;
-  const trailing = value.endsWith(" ") ? " " : "";
-  return `${value.trimEnd()} --project${trailing}`;
+function withProject(value: string, ctx: CompletionContext): string {
+  if (!ctx.useProject) return value;
+  return `${value.trimEnd()} --project${value.endsWith(" ") ? " " : ""}`;
 }
 
-/** Serialize a dynamic value for a completed command line. The command parser has
- * no escape syntax, so a value containing a quote cannot be offered at all. */
+// Command parser has no escape syntax, so labels containing quotes cannot be offered.
 function quoteArg(value: string): string | undefined {
   if (value.includes('"') || value.includes("'")) return undefined;
-  if (value === "" || /\s/.test(value) || value.startsWith("-")) return `"${value}"`;
-  return value;
+  return value === "" || /\s/.test(value) || value.startsWith("-") ? `"${value}"` : value;
 }
 
-function completionTarget(useProject: boolean, state: SessionState): string {
-  const cwd = state.cwd ?? process.cwd();
-  return useProject ? getProjectConfigPath(cwd) : getGlobalConfigPath(cwd);
-}
-
-function presetCompletionItems(
-  target: string,
-  action: string,
+function buildItems(
+  entries: ReadonlyArray<readonly [string, string]>,
+  prefixTokens: readonly string[],
   current: string,
-  context: CompletionContext,
+  ctx: CompletionContext,
+  caseInsensitive: boolean,
+  trailing: boolean,
+  limit = Infinity,
 ): ArgumentCompletion[] | null {
-  const layer = readLayer(target);
-  if (!layer.exists || layer.error) return null;
-  const active = isNamedConfig(layer.config) ? layer.config.activePreset : "default";
+  const quotedBase = prefixTokens.map(quoteArg);
+  if (quotedBase.some((token) => token === undefined)) return null;
+  const base = quotedBase.join(" ");
+  const needle = caseInsensitive ? current.toLowerCase() : current;
   const items: ArgumentCompletion[] = [];
-  for (const name of presetNames(layer.config)) {
-    if (!name.startsWith(current)) continue;
-    const quoted = quoteArg(name);
+  for (const [label, description] of entries) {
+    if (items.length >= limit) break;
+    const target = caseInsensitive ? label.toLowerCase() : label;
+    if (!target.startsWith(needle)) continue;
+    const quoted = quoteArg(label);
     if (quoted === undefined) continue;
-    let description = "preset";
-    if (name === active) {
-      description =
-        action === "use"
-          ? "already active"
-          : action === "remove"
-            ? "active; switch away before removing"
-            : "active preset";
-    }
-    const needsArgument = action === "copy" || action === "rename";
     items.push({
-      value: withProject(`preset ${action} ${quoted}${needsArgument ? " " : ""}`, context),
-      label: name,
+      value: withProject(`${base ? `${base} ` : ""}${quoted}${trailing ? " " : ""}`, ctx),
+      label,
       description,
     });
   }
   return items.length > 0 ? items : null;
 }
 
-function sessionPresetCompletionItems(
-  state: SessionState,
-  current: string,
-  context: CompletionContext,
-): ArgumentCompletion[] | null {
-  const target = resolveActiveLayer(state.cwd ?? process.cwd()).path;
-  const layer = readLayer(target);
+function targetPath(useProject: boolean, state: SessionState): string {
+  const cwd = state.cwd ?? process.cwd();
+  return useProject ? getProjectConfigPath(cwd) : getGlobalConfigPath(cwd);
+}
+
+function readEffective(path: string, selection?: ReturnType<typeof sessionSelection>): { config: EffectiveConfig; active: string | undefined; allPresets: string[] } | null {
+  const layer = readLayer(path);
   if (!layer.exists || layer.error) return null;
+  const config = projectActiveProfiles(layer.config, selection);
   const active = isNamedConfig(layer.config) ? layer.config.activePreset : "default";
-  const items: ArgumentCompletion[] = [];
-  if ("off".startsWith(current)) {
-    items.push({
-      value: withProject("use-session off", context),
-      label: "off",
-      description: "Clear the session override",
-    });
-  }
-  for (const name of presetNames(layer.config)) {
-    if (!name.startsWith(current)) continue;
-    const quoted = quoteArg(name);
-    if (quoted === undefined) continue;
-    items.push({
-      value: withProject(`use-session ${quoted}`, context),
-      label: name,
-      description: name === active ? "on-disk active preset" : "preset",
-    });
-  }
-  return items.length > 0 ? items : null;
+  return { config, active, allPresets: presetNames(layer.config) };
 }
 
-function modelCompletionItems(
-  prefix: string,
-  baseTokens: string[],
-  context: CompletionContext,
-  state: SessionState,
-  trailing = false,
-): ArgumentCompletion[] | null {
+function modelItems(current: string, base: string[], ctx: CompletionContext, state: SessionState, trailing = false): ArgumentCompletion[] | null {
   if (state.availableModels.length === 0) return null;
-  const base = baseTokens.map(quoteArg);
-  if (base.some((token) => token === undefined)) return null;
-  const joined = base.join(" ");
-  const needle = prefix.toLowerCase();
-  const items: ArgumentCompletion[] = [];
-  for (const id of state.availableModels) {
-    if (items.length >= 30) break;
-    if (!id.toLowerCase().startsWith(needle)) continue;
-    const quoted = quoteArg(id);
-    if (quoted === undefined) continue;
-    items.push({
-      value: withProject(`${joined} ${quoted}${trailing ? " " : ""}`, context),
-      label: id,
-      description: "available model",
-    });
-  }
-  return items.length > 0 ? items : null;
+  return buildItems(
+    state.availableModels.map((id) => [id, "available model"] as const),
+    base,
+    current,
+    ctx,
+    true,
+    trailing,
+    30,
+  );
 }
 
-function mergeCompletions(
-  ...lists: Array<ArgumentCompletion[] | null>
-): ArgumentCompletion[] | null {
+function mergeCompletions(first: ArgumentCompletion[] | null, second: ArgumentCompletion[] | null): ArgumentCompletion[] | null {
   const items: ArgumentCompletion[] = [];
-  const labels = new Set<string>();
-  for (const list of lists) {
+  const seen = new Set<string>();
+  for (const list of [first, second]) {
     for (const item of list ?? []) {
-      if (labels.has(item.label)) continue;
-      labels.add(item.label);
+      if (seen.has(item.label)) continue;
+      seen.add(item.label);
       items.push(item);
     }
   }
   return items.length > 0 ? items : null;
 }
 
-function profileCompletionItems(
-  sub: string,
-  rest: string[],
-  current: string,
-  context: CompletionContext,
-  state: SessionState,
-): ArgumentCompletion[] | null {
-  const layer = readLayer(completionTarget(context.useProject, state));
-  if (!layer.exists || layer.error) return null;
-  const effective = projectActiveProfiles(layer.config);
-  if (effective.warning || !effective.activePreset) return null;
+function profileItems(sub: string, rest: string[], current: string, ctx: CompletionContext, state: SessionState): ArgumentCompletion[] | null {
+  const info = readEffective(targetPath(ctx.useProject, state));
+  if (!info || info.config.warning || !info.config.activePreset) return null;
   if (rest.length === 0) {
-    const prefix = current.toLowerCase();
-    const items: ArgumentCompletion[] = [];
-    for (const profile of effective.profiles) {
-      if (!profile.main.toLowerCase().startsWith(prefix)) continue;
-      const quoted = quoteArg(profile.main);
-      if (quoted === undefined) continue;
-      items.push({
-        value: withProject(`${sub} ${quoted} `, context),
-        label: profile.main,
-        description: summarizeSubagents(profile.subagents),
-      });
-    }
-    return items.length > 0 ? items : null;
+    return buildItems(
+      info.config.profiles.map((p) => [p.main, summarizeSubagents(p.subagents)] as const),
+      [sub],
+      current,
+      ctx,
+      true,
+      true,
+    );
   }
-  if (sub === "move" && rest.length === 1) {
-    const raw = rest[0];
-    if (!raw) return null;
-    const profile = effective.profiles.find((item) => item.main.toLowerCase() === raw.toLowerCase());
-    if (!profile) return null;
-    const main = quoteArg(profile.main);
-    if (main === undefined) return null;
-    const items = Object.entries(POSITION_DESCRIPTIONS)
-      .filter(([position]) => position.startsWith(current))
-      .map(([position, description]) => ({
-        value: withProject(`move ${main} ${position}`, context),
-        label: position,
-        description,
-      }));
-    return items.length > 0 ? items : null;
-  }
-  if ((sub === "set" || sub === "remove") && rest.length === 1) {
-    const main = rest[0];
-    if (!main) return null;
-    const profile = effective.profiles.find((item) => item.main.toLowerCase() === main.toLowerCase());
-    if (!profile) return null;
-    const quotedMain = quoteArg(profile.main);
-    if (quotedMain === undefined) return null;
-    const entries =
-      typeof profile.subagents === "string"
-        ? sub === "set"
-          ? [["*", profile.subagents] as const]
-          : []
-        : Object.entries(profile.subagents);
-    const items: ArgumentCompletion[] = [];
-    for (const [agent, selector] of entries) {
-      if (!agent.startsWith(current)) continue;
-      const quotedAgent = quoteArg(agent);
-      if (quotedAgent === undefined) continue;
-      items.push({
-        value: withProject(`${sub} ${quotedMain} ${quotedAgent}${sub === "set" ? " " : ""}`, context),
-        label: agent,
-        description: agent === "*" ? `profile default → ${selector}` : `→ ${selector}`,
-      });
-    }
-    return items.length > 0 ? items : null;
-  }
-  return null;
+  if (rest.length !== 1 || !rest[0]) return null;
+  const profile = info.config.profiles.find((item) => item.main.toLowerCase() === rest[0]!.toLowerCase());
+  if (!profile) return null;
+  if (sub === "move") return buildItems(MOVE_POSITIONS, ["move", profile.main], current, ctx, false, false);
+  if (sub !== "set" && sub !== "remove") return null;
+  const pairs: Array<readonly [string, string]> =
+    typeof profile.subagents === "string"
+      ? sub === "set"
+        ? [["*", `profile default → ${profile.subagents}`]]
+        : []
+      : Object.entries(profile.subagents).map(([k, v]) => [k, k === "*" ? `profile default → ${v}` : `→ ${v}`]);
+  return buildItems(pairs, [sub, profile.main], current, ctx, false, sub === "set");
 }
 
-function showAgentCompletionItems(
-  rest: string[],
-  current: string,
-  context: CompletionContext,
-  state: SessionState,
-): ArgumentCompletion[] | null {
+function showAgentItems(rest: string[], current: string, ctx: CompletionContext, state: SessionState): ArgumentCompletion[] | null {
   const modelArg = rest[0];
   if (!modelArg) return null;
   const parsed = parseSelector(modelArg);
   if (!parsed || parsed.kind !== "reference") return null;
-  const layer = readLayer(resolveActiveLayer(state.cwd ?? process.cwd()).path);
-  if (!layer.exists || layer.error) return null;
-  const effective = projectActiveProfiles(layer.config, sessionSelection(state));
-  if (effective.warning || !effective.activePreset) return null;
-  const profile = findProfile(effective, selectorRefs(parsed)[0]);
+  const info = readEffective(resolveActiveLayer(state.cwd ?? process.cwd()).path, sessionSelection(state));
+  if (!info || info.config.warning || !info.config.activePreset) return null;
+  const profile = findProfile(info.config, selectorRefs(parsed)[0]);
   if (!profile) return null;
-  const subagents = profile.subagents;
-  const agents = typeof subagents === "string" ? ["*"] : Object.keys(subagents);
-  const prefix = current.toLowerCase();
-  const quotedModel = quoteArg(modelArg);
-  if (quotedModel === undefined) return null;
-  const items: ArgumentCompletion[] = [];
-  for (const agent of agents) {
-    if (!agent.toLowerCase().startsWith(prefix)) continue;
-    const quotedAgent = quoteArg(agent);
-    if (quotedAgent === undefined) continue;
-    items.push({
-      value: withProject(`show ${quotedModel} ${quotedAgent}`, context),
-      label: agent,
-      description:
-        typeof subagents === "string"
-          ? `profile default → ${subagents}`
-          : agent === "*"
-            ? `profile default → ${subagents["*"] ?? ""}`
-            : `→ ${subagents[agent] ?? ""}`,
-    });
-  }
-  return items.length > 0 ? items : null;
+  const subs = profile.subagents;
+  const pairs: Array<readonly [string, string]> =
+    typeof subs === "string"
+      ? [["*", `profile default → ${subs}`]]
+      : Object.entries(subs).map(([k, v]) => [k, k === "*" ? `profile default → ${v}` : `→ ${v}`]);
+  return buildItems(pairs, ["show", modelArg], current, ctx, true, false);
 }
 
-/** Never throws; returns null when the prefix is unknown or malformed. */
-export function modelSyncArgumentCompletions(
-  argumentPrefix: string,
-  state: SessionState,
-): ArgumentCompletion[] | null {
+export function modelSyncArgumentCompletions(argumentPrefix: string, state: SessionState): ArgumentCompletion[] | null {
   try {
-    const context = parseCompletionContext(argumentPrefix);
-    if (!context) return null;
-    const { current, beforeCurrent, commandTokens, projectFlagInTokens } = context;
-    if (context.unknownOption || context.blankToken || context.hasHelpFlag) return null;
-    if (current.startsWith("-") && !context.currentQuoted) {
+    const ctx = parseContext(argumentPrefix);
+    if (!ctx || ctx.unknownOption || ctx.blankToken || ctx.hasHelpFlag) return null;
+    const { current, beforeCurrent, commandTokens, projectFlagInTokens } = ctx;
+    if (current.startsWith("-") && !ctx.currentQuoted) {
       if (projectFlagInTokens || !"--project".startsWith(current)) return null;
       const [flagSub, flagAction] = commandTokens;
-      if (flagSub !== undefined && !TOP_LEVEL_COMPLETIONS.some((item) => item.label === flagSub)) return null;
-      if (
-        flagSub === "preset" &&
-        flagAction !== undefined &&
-        !PRESET_COMPLETIONS.some((item) => item.label === flagAction)
-      ) {
+      if (flagSub !== undefined && !TOP_LEVEL_COMPLETIONS.some((i) => i.label === flagSub)) return null;
+      if (flagSub === "preset" && flagAction !== undefined && !PRESET_COMPLETIONS.some((i) => i.label === flagAction)) {
         return null;
       }
       return [{ value: `${beforeCurrent}--project`, label: "--project", description: "Target the project config" }];
     }
     const [sub, ...rest] = commandTokens;
     if (!sub) {
-      const filtered = TOP_LEVEL_COMPLETIONS.filter((item) => item.label.startsWith(current));
-      return filtered.length > 0
-        ? filtered.map((item) => ({ ...item, value: withProject(item.value, context) }))
-        : null;
+      const items = TOP_LEVEL_COMPLETIONS.filter((i) => i.label.startsWith(current));
+      return items.length > 0 ? items.map((i) => ({ ...i, value: withProject(i.value, ctx) })) : null;
     }
     if (sub === "preset") {
       const [action, ...actionArgs] = rest;
       if (!action) {
-        const filtered = PRESET_COMPLETIONS.filter((item) => item.label.startsWith(current));
-        return filtered.length > 0
-          ? filtered.map((item) => ({ ...item, value: withProject(item.value, context) }))
-          : null;
+        const items = PRESET_COMPLETIONS.filter((i) => i.label.startsWith(current));
+        return items.length > 0 ? items.map((i) => ({ ...i, value: withProject(i.value, ctx) })) : null;
       }
-      if (action !== "use" && action !== "remove" && action !== "copy" && action !== "rename") return null;
-      if (actionArgs.length > 0) return null;
-      return presetCompletionItems(completionTarget(context.useProject, state), action, current, context);
+      if (!["use", "remove", "copy", "rename"].includes(action) || actionArgs.length > 0) return null;
+      const info = readEffective(targetPath(ctx.useProject, state));
+      if (!info) return null;
+      const desc = (name: string): string =>
+        name !== info.active
+          ? "preset"
+          : action === "use"
+            ? "already active"
+            : action === "remove"
+              ? "active; switch away before removing"
+              : "active preset";
+      return buildItems(
+        info.allPresets.map((n) => [n, desc(n)] as const),
+        ["preset", action],
+        current,
+        ctx,
+        false,
+        action === "copy" || action === "rename",
+      );
     }
     if (sub === "use-session") {
       if (rest.length > 0) return null;
-      return sessionPresetCompletionItems(state, current, context);
+      const info = readEffective(resolveActiveLayer(state.cwd ?? process.cwd()).path);
+      if (!info) return null;
+      const pairs: Array<readonly [string, string]> = [
+        ["off", "Clear the session override"],
+        ...info.allPresets.map((n) => [n, n === info.active ? "on-disk active preset" : "preset"] as const),
+      ];
+      return buildItems(pairs, ["use-session"], current, ctx, false, false);
     }
-    if (sub === "log") {
-      if (rest.length > 0) return null;
+    if (sub === "log" && rest.length === 0) {
       return "clear".startsWith(current)
-        ? [{ value: withProject("log clear", context), label: "clear", description: "Clear the session route log" }]
+        ? [{ value: withProject("log clear", ctx), label: "clear", description: "Clear the session route log" }]
         : null;
     }
-    if (sub === "status") {
-      if (rest.length > 0) return null;
+    if (sub === "status" && rest.length === 0) {
       return "off".startsWith(current)
-        ? [{ value: withProject("status off", context), label: "off", description: "Clear the status bar" }]
+        ? [{ value: withProject("status off", ctx), label: "off", description: "Clear the status bar" }]
         : null;
     }
     if (sub === "show") {
-      if (rest.length === 0) return modelCompletionItems(current, commandTokens, context, state);
-      if (rest.length === 1) return showAgentCompletionItems(rest, current, context, state);
-      return null;
+      return rest.length === 0
+        ? modelItems(current, commandTokens, ctx, state)
+        : rest.length === 1
+          ? showAgentItems(rest, current, ctx, state)
+          : null;
     }
     if (sub === "add") {
       if (rest.length > 1) return null;
-      if (rest.length === 0) {
-        return mergeCompletions(
-          profileCompletionItems(sub, rest, current, context, state),
-          modelCompletionItems(current, commandTokens, context, state, true),
-        );
-      }
-      return modelCompletionItems(current, commandTokens, context, state);
+      return rest.length === 0
+        ? mergeCompletions(profileItems(sub, rest, current, ctx, state), modelItems(current, commandTokens, ctx, state, true))
+        : modelItems(current, commandTokens, ctx, state);
     }
     if (sub === "set") {
       if (rest.length > 2) return null;
-      if (rest.length < 2) return profileCompletionItems(sub, rest, current, context, state);
-      return modelCompletionItems(current, commandTokens, context, state);
+      return rest.length < 2 ? profileItems(sub, rest, current, ctx, state) : modelItems(current, commandTokens, ctx, state);
     }
-    if (sub === "remove" || sub === "move") {
-      return profileCompletionItems(sub, rest, current, context, state);
-    }
+    if (sub === "remove" || sub === "move") return profileItems(sub, rest, current, ctx, state);
     return null;
   } catch {
     return null;
