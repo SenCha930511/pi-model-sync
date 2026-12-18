@@ -319,6 +319,25 @@ describe("profile commands", () => {
     expect(listed[0]?.message).toContain("No profiles are active because the active config has an error.");
   });
 
+  test("list and show keep the session preset visible while paused", async () => {
+    const host = createHostHarness();
+    const cwd = makeTempDir();
+    writeGlobal(cwd, {
+      activePreset: "daily",
+      presets: {
+        daily: [{ main: "*", subagents: "openai/mini" }],
+        focus: [{ main: "*", subagents: "openai/focus" }],
+      },
+    });
+    const ctx = modelCtx(cwd);
+    await host.runCommand("use-session focus", ctx);
+    await host.runCommand("pause", ctx);
+    const listed = await host.runCommand("list", ctx);
+    expect(listed[0]?.message).toContain("Session preset: focus (not saved)");
+    const shown = await host.runCommand("show", ctx);
+    expect(shown[0]?.message).toContain("Session preset: focus (not saved)");
+  });
+
   test("list avoids duplicate paused warnings and omits the empty-preset hint when unselected", async () => {
     const host = createHostHarness();
     const cwd = makeTempDir();

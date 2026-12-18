@@ -365,6 +365,43 @@ describe("doctor and init", () => {
     expect(doctor[0]?.message).toContain("[project]");
   });
 
+  test("doctor matches profile shadows with runtime literal and glob rules", async () => {
+    const host = createHostHarness();
+    const levelCwd = makeTempDir();
+    writeGlobal(levelCwd, {
+      profiles: [
+        { main: "openai/gpt-6", subagents: "openai/mini" },
+        { main: "openai/gpt-6:high", subagents: "openai/other" },
+      ],
+    });
+    const level = await host.runCommand("doctor", modelCtx(levelCwd));
+    expect(level[0]?.message).not.toContain('profile "openai/gpt-6:high"');
+
+    const partialCwd = makeTempDir();
+    writeGlobal(partialCwd, {
+      profiles: [
+        { main: "openai/*-4", subagents: "openai/mini" },
+        { main: "openai/gpt-*", subagents: "openai/other" },
+      ],
+    });
+    const partial = await host.runCommand("doctor", modelCtx(partialCwd));
+    expect(partial[0]?.message).toContain(
+      'profile "openai/gpt-*" may be shadowed by earlier profile "openai/*-4"',
+    );
+
+    const overlapCwd = makeTempDir();
+    writeGlobal(overlapCwd, {
+      profiles: [
+        { main: "openai/gpt-probe", subagents: "openai/mini" },
+        { main: "openai/gpt-*", subagents: "openai/other" },
+      ],
+    });
+    const overlap = await host.runCommand("doctor", modelCtx(overlapCwd));
+    expect(overlap[0]?.message).toContain(
+      'profile "openai/gpt-*" may be shadowed by earlier profile "openai/gpt-probe"',
+    );
+  });
+
   test("doctor reports faults in inactive presets and host-unresolvable selectors", async () => {
     const host = createHostHarness();
     const cwd = makeTempDir();
@@ -689,6 +726,21 @@ describe("completion", () => {
     expect(complete("add llama")?.some((item) => item.label === "Llama-3.3-70B-Instruct")).toBe(true);
     expect(complete('add "anthropic/*"')?.some((item) => item.label === "anthropic/*")).toBe(true);
     expect(complete('add "anthropic')).toBeNull();
+  });
+
+  test("add completion deduplicates repeated profile mains", () => {
+    const host = createHostHarness();
+    const cwd = makeTempDir();
+    writeGlobal(cwd, {
+      profiles: [
+        { main: "openai/gpt-6", subagents: "openai/a" },
+        { main: "openai/gpt-6", subagents: "openai/b" },
+      ],
+    });
+    host.emitSessionStart(modelCtx(cwd));
+    const complete = host.command().getArgumentCompletions!;
+    const items = complete("add ");
+    expect(items?.filter((item) => item.label === "openai/gpt-6")).toHaveLength(1);
   });
 
   test("add completion still offers profile mains when the host lists no models", () => {
