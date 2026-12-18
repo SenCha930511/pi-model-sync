@@ -198,7 +198,7 @@ function saveConfig(ctx: ExtensionContextLike, target: string, config: ModelSync
   const active = resolveActiveLayer(ctx.cwd);
   const shadow = active.layer === "project" && target !== active.path ? `\nNote: the project config (${active.path}) overrides the global config. Add --project to edit it.` : "";
   notify(ctx, `${message}${shadow}`);
-  syncStatusBar(ctx, host);
+  syncStatusBar(ctx, host, target === active.path ? projectActiveProfiles(config).activePreset : undefined);
 }
 
 function loadForWrite(ctx: ExtensionContextLike, target: string): ModelSyncConfig | null {

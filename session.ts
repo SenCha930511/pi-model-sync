@@ -21,6 +21,12 @@ export interface ParsedToken {
   quoted: boolean;
 }
 
+export interface IndexedModel {
+  id: string;
+  lower: string;
+  quoted: string;
+}
+
 export interface SessionState {
   warnedSelectors: Set<string>;
   warnedAdapterConflicts: Set<string>;
@@ -29,6 +35,7 @@ export interface SessionState {
   paused: boolean;
   cwd?: string;
   availableModels: string[];
+  availableModelsIndex?: { all: IndexedModel[]; byChar: Map<string, IndexedModel[]> };
   statusVisible: boolean;
 }
 
@@ -111,6 +118,7 @@ export function refreshSessionCache(
     if (!ids.includes(selectedRef.id)) ids.push(selectedRef.id);
   }
   state.availableModels = ids;
+  delete state.availableModelsIndex;
 }
 
 export function statusText(state: SessionState, activePreset: string | undefined): string {
