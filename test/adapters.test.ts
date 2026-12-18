@@ -286,9 +286,11 @@ describe("adapter selection", () => {
     expect(adapterIdFor("subagent", { agent: "scout", task: "x" })).toBeUndefined();
   });
 
-  test("schema drift falls back to the call shape only when the schema declares a model field", () => {
+  test("schema drift falls back to the call shape for model-bearing or empty schemas", () => {
     const drifted = toolInfo("subagent", ["somethingElse", "model"]);
     expect(adapterIdFor("subagent", { calls: [{ agent: "scout" }] }, [drifted])).toBe("mjakl");
+    const empty = toolInfo("subagent", []);
+    expect(adapterIdFor("subagent", { calls: [{ agent: "scout" }] }, [empty])).toBe("mjakl");
     const modelLess = toolInfo("subagent", ["agent", "task", "calls"]);
     expect(adapterIdFor("subagent", { calls: [{ agent: "scout" }] }, [modelLess])).toBeUndefined();
   });
@@ -494,7 +496,7 @@ describe("selector dialects", () => {
     });
   });
 
-  test("rejects malformed slash selectors rejected by parseSelector", () => {
+  test("rejects malformed slash selectors", () => {
     expect(normalizeSelector("provider/:high", dialect("tintinweb"))).toBeUndefined();
     expect(normalizeSelector("provider/:high", dialect("nicobailon"))).toBeUndefined();
     expect(normalizeSelector("provider/", dialect("nicobailon"))).toBeUndefined();

@@ -413,7 +413,7 @@ describe("property tests for historical bug fixes", () => {
     );
   });
 
-  test("P8 (ee366c2): multi-pattern explicit guard routes iff at least one pattern matches current model", () => {
+  test("P8 (ee366c2): multi-pattern explicit guard routes iff at least one reference pattern matches current model", () => {
     const host = createHostHarness();
     const cwd = makeTempDir();
     writeConfig(getGlobalConfigPath(cwd), {

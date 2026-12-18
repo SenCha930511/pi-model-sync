@@ -336,6 +336,19 @@ describe("profile commands", () => {
     expect(listed[0]?.message).toContain("Session preset: focus (not saved)");
     const shown = await host.runCommand("show", ctx);
     expect(shown[0]?.message).toContain("Session preset: focus (not saved)");
+
+    const brokenCwd = makeTempDir();
+    writeGlobal(brokenCwd, {
+      activePreset: "daily",
+      presets: { daily: [{ main: "*", subagents: "openai/mini" }], focus: [] },
+    });
+    const brokenCtx = modelCtx(brokenCwd);
+    await host.runCommand("use-session focus", brokenCtx);
+    await host.runCommand("pause", brokenCtx);
+    writeFileSync(getGlobalConfigPath(brokenCwd), "{ broken json");
+    const broken = await host.runCommand("list", brokenCtx);
+    expect(broken[0]?.message).toContain("Session routing: paused");
+    expect(broken[0]?.message).toContain("Session preset: focus (not saved)");
   });
 
   test("list avoids duplicate paused warnings and omits the empty-preset hint when unselected", async () => {
