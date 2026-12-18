@@ -12,7 +12,7 @@ import {
 import type { EffectiveConfig } from "./config";
 import { parseSelector, selectorRefs } from "./resolver";
 import { sessionSelection, tokenizeArgs } from "./session";
-import type { SessionState } from "./session";
+import type { IndexedModel, SessionState } from "./session";
 
 export interface ArgumentCompletion {
   value: string;
@@ -47,6 +47,10 @@ const PRESET_COMPLETIONS: ArgumentCompletion[] = [
   { value: "preset remove ", label: "remove", description: "Remove an inactive preset" },
   { value: "preset help", label: "help", description: "Show the preset usage" },
 ];
+
+const TOP_LEVEL_LABELS: ReadonlySet<string> = new Set(TOP_LEVEL_COMPLETIONS.map((i) => i.label));
+const PRESET_LABELS: ReadonlySet<string> = new Set(PRESET_COMPLETIONS.map((i) => i.label));
+const PRESET_WITH_ARG: ReadonlySet<string> = new Set(["use", "remove", "copy", "rename"]);
 
 const MOVE_POSITIONS: ReadonlyArray<readonly [string, string]> = [
   ["top", "Move to the top"],
@@ -102,6 +106,21 @@ function quoteArg(value: string): string | undefined {
   return value === "" || /\s/.test(value) || value.startsWith("-") ? `"${value}"` : value;
 }
 
+function quoteTokens(tokens: readonly string[]): string | null {
+  const parts: string[] = [];
+  for (const token of tokens) {
+    const q = quoteArg(token);
+    if (q === undefined) return null;
+    parts.push(q);
+  }
+  return parts.join(" ");
+}
+
+function formatValue(base: string, quoted: string, ctx: CompletionContext, trailing: boolean): string {
+  const raw = `${base ? `${base} ` : ""}${quoted}${trailing ? " " : ""}`;
+  return ctx.useProject ? `${raw.trimEnd()} --project${trailing ? " " : ""}` : raw;
+}
+
 function buildItems(
   entries: ReadonlyArray<readonly [string, string]>,
   prefixTokens: readonly string[],
@@ -109,25 +128,40 @@ function buildItems(
   ctx: CompletionContext,
   caseInsensitive: boolean,
   trailing: boolean,
-  limit = Infinity,
 ): ArgumentCompletion[] | null {
-  const quotedBase = prefixTokens.map(quoteArg);
-  if (quotedBase.some((token) => token === undefined)) return null;
-  const base = quotedBase.join(" ");
+  const base = quoteTokens(prefixTokens);
+  if (base === null) return null;
   const needle = caseInsensitive ? current.toLowerCase() : current;
   const items: ArgumentCompletion[] = [];
   for (const [label, description] of entries) {
-    if (items.length >= limit) break;
     if (!(caseInsensitive ? label.toLowerCase() : label).startsWith(needle)) continue;
     const quoted = quoteArg(label);
     if (quoted === undefined) continue;
-    items.push({
-      value: withProject(`${base ? `${base} ` : ""}${quoted}${trailing ? " " : ""}`, ctx),
-      label,
-      description,
-    });
+    items.push({ value: formatValue(base, quoted, ctx, trailing), label, description });
   }
   return items.length > 0 ? items : null;
+}
+
+function getModelIndex(state: SessionState): { all: IndexedModel[]; byChar: Map<string, IndexedModel[]> } {
+  if (state.availableModelsIndex) return state.availableModelsIndex;
+  const all: IndexedModel[] = [];
+  const byChar = new Map<string, IndexedModel[]>();
+  for (const id of state.availableModels) {
+    const quoted = quoteArg(id);
+    if (quoted === undefined) continue;
+    const lower = id.toLowerCase();
+    const item: IndexedModel = { id, lower, quoted };
+    all.push(item);
+    const ch = lower[0];
+    if (ch !== undefined) {
+      const bucket = byChar.get(ch);
+      if (bucket) bucket.push(item);
+      else byChar.set(ch, [item]);
+    }
+  }
+  const index = { all, byChar };
+  state.availableModelsIndex = index;
+  return index;
 }
 
 interface EffectiveLayerInfo {
@@ -167,8 +201,22 @@ function modelItems(
   trailing = false,
 ): ArgumentCompletion[] | null {
   if (state.availableModels.length === 0) return null;
-  const entries = state.availableModels.map((id) => [id, "available model"] as const);
-  return buildItems(entries, base, current, ctx, true, trailing, 30);
+  const quotedBase = quoteTokens(base);
+  if (quotedBase === null) return null;
+  const index = getModelIndex(state);
+  const needle = current.toLowerCase();
+  const candidates = needle ? index.byChar.get(needle[0]!) ?? [] : index.all;
+  const items: ArgumentCompletion[] = [];
+  for (let i = 0; i < candidates.length && items.length < 30; i += 1) {
+    const entry = candidates[i]!;
+    if (needle && !entry.lower.startsWith(needle)) continue;
+    items.push({
+      value: formatValue(quotedBase, entry.quoted, ctx, trailing),
+      label: entry.id,
+      description: "available model",
+    });
+  }
+  return items.length > 0 ? items : null;
 }
 
 function profileItems(
@@ -182,8 +230,19 @@ function profileItems(
   const info = readEffective(ctx.useProject ? getProjectConfigPath(cwd) : getGlobalConfigPath(cwd));
   if (!info || info.config.warning || !info.config.activePreset) return null;
   if (rest.length === 0) {
-    const entries = info.config.profiles.map((p) => [p.main, summarizeSubagents(p.subagents)] as const);
-    return buildItems(entries, [sub], current, ctx, true, true);
+    const needle = current.toLowerCase();
+    const items: ArgumentCompletion[] = [];
+    for (const p of info.config.profiles) {
+      if (needle && !p.main.toLowerCase().startsWith(needle)) continue;
+      const quoted = quoteArg(p.main);
+      if (quoted === undefined) continue;
+      items.push({
+        value: formatValue(sub, quoted, ctx, true),
+        label: p.main,
+        description: summarizeSubagents(p.subagents),
+      });
+    }
+    return items.length > 0 ? items : null;
   }
   if (rest.length !== 1 || !rest[0]) return null;
   const profile = info.config.profiles.find((item) => item.main.toLowerCase() === rest[0]!.toLowerCase());
@@ -225,8 +284,8 @@ export function modelSyncArgumentCompletions(argumentPrefix: string, state: Sess
     if (current.startsWith("-") && !ctx.currentQuoted) {
       if (projectFlagInTokens || !"--project".startsWith(current)) return null;
       const [flagSub, flagAction] = commandTokens;
-      if (flagSub !== undefined && !TOP_LEVEL_COMPLETIONS.some((i) => i.label === flagSub)) return null;
-      if (flagSub === "preset" && flagAction !== undefined && !PRESET_COMPLETIONS.some((i) => i.label === flagAction)) return null;
+      if (flagSub !== undefined && !TOP_LEVEL_LABELS.has(flagSub)) return null;
+      if (flagSub === "preset" && flagAction !== undefined && !PRESET_LABELS.has(flagAction)) return null;
       return [{ value: `${beforeCurrent}--project`, label: "--project", description: "Target the project config" }];
     }
     const [sub, ...rest] = commandTokens;
@@ -239,7 +298,7 @@ export function modelSyncArgumentCompletions(argumentPrefix: string, state: Sess
     if (sub === "preset") {
       const [action, ...actionArgs] = rest;
       if (!action) return filterStatic(PRESET_COMPLETIONS);
-      if (!["use", "remove", "copy", "rename"].includes(action) || actionArgs.length > 0) return null;
+      if (!PRESET_WITH_ARG.has(action) || actionArgs.length > 0) return null;
       const info = readEffective(ctx.useProject ? getProjectConfigPath(cwd) : getGlobalConfigPath(cwd));
       if (!info) return null;
       const desc = (n: string): string => {

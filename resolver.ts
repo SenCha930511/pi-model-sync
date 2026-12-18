@@ -1,5 +1,5 @@
-import { ADAPTERS, matchesSchema, normalizeSelector, schemaProps, THINKING_LEVELS } from "./adapters";
-import type { SubagentAdapter, ToolInfoLike } from "./adapters";
+import { ADAPTERS, analyzeSchema, matchesSchemaAnalysis, normalizeSelector, THINKING_LEVELS } from "./adapters";
+import type { SchemaAnalysis, SubagentAdapter, ToolInfoLike } from "./adapters";
 import type { CurrentModelRef } from "./config";
 
 export interface ModelsFacade {
@@ -327,16 +327,16 @@ export function readToolInfos(pi: ToolHost | undefined): readonly ToolInfoLike[]
 
 export function installedAdapters(tools: readonly ToolInfoLike[] | undefined): SubagentAdapter[] | undefined {
   if (!tools) return undefined;
-  const propsByInfo = new Map<ToolInfoLike, Set<string>>();
+  const analysisByInfo = new Map<ToolInfoLike, SchemaAnalysis>();
   return ADAPTERS.filter((adapter) =>
     tools.some((info) => {
       if (typeof info.name !== "string" || !adapter.toolNames.includes(info.name)) return false;
-      let props = propsByInfo.get(info);
-      if (!props) {
-        props = schemaProps(info);
-        propsByInfo.set(info, props);
+      let analysis = analysisByInfo.get(info);
+      if (!analysis) {
+        analysis = analyzeSchema(info);
+        analysisByInfo.set(info, analysis);
       }
-      return matchesSchema(adapter, props);
+      return matchesSchemaAnalysis(adapter, analysis);
     }),
   );
 }

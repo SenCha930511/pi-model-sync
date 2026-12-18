@@ -24,6 +24,11 @@ export interface ToolInfoLike {
   parameters?: unknown;
 }
 
+export interface SchemaAnalysis {
+  paths: Set<string>;
+  leaves: Set<string>;
+}
+
 export interface SubagentAdapter {
   id: string;
   label: string;
@@ -173,6 +178,20 @@ export const ADAPTERS: readonly SubagentAdapter[] = [
 
 export const ADAPTER_TOOL_NAMES: ReadonlySet<string> = new Set(ADAPTERS.flatMap((a) => a.toolNames));
 
+const ADAPTERS_BY_TOOL: ReadonlyMap<string, readonly SubagentAdapter[]> = (() => {
+  const map = new Map<string, SubagentAdapter[]>();
+  for (const adapter of ADAPTERS) {
+    for (const toolName of adapter.toolNames) {
+      const list = map.get(toolName);
+      if (list) list.push(adapter);
+      else map.set(toolName, [adapter]);
+    }
+  }
+  return map;
+})();
+
+const UNION_KEYS = ["anyOf", "oneOf", "allOf"] as const;
+
 // RFC 6901 JSON Pointer: ~1 = /, ~0 = ~, canonical non-negative integers index arrays.
 function resolveSchemaRef(ref: string, root: Record<string, unknown>): unknown {
   if (!ref.startsWith("#/")) return undefined;
@@ -193,37 +212,59 @@ function resolveSchemaRef(ref: string, root: Record<string, unknown>): unknown {
   return current;
 }
 
-function collectSchemaProps(schema: unknown, into: Set<string>, depth: number, root?: Record<string, unknown>, prefix = ""): void {
+function collectSchemaProps(
+  schema: unknown,
+  paths: Set<string>,
+  leaves: Set<string>,
+  depth: number,
+  root?: Record<string, unknown>,
+  prefix = "",
+): void {
   if (!isRecord(schema) || depth > 8) return;
   const doc = root ?? schema;
   if (typeof schema.$ref === "string") {
     const target = resolveSchemaRef(schema.$ref, doc);
-    if (target) collectSchemaProps(target, into, depth + 1, doc, prefix);
+    if (target) collectSchemaProps(target, paths, leaves, depth + 1, doc, prefix);
   }
-  if (isRecord(schema.properties)) {
-    for (const [key, value] of Object.entries(schema.properties)) {
+  const props = schema.properties;
+  if (isRecord(props)) {
+    for (const key in props) {
+      if (!Object.hasOwn(props, key)) continue;
       const path = prefix ? `${prefix}.${key}` : key;
-      into.add(path);
-      collectSchemaProps(value, into, depth + 1, doc, path);
+      paths.add(path);
+      const dot = key.lastIndexOf(".");
+      leaves.add(dot >= 0 ? key.slice(dot + 1) : key);
+      collectSchemaProps(props[key], paths, leaves, depth + 1, doc, path);
     }
   }
-  if (isRecord(schema.items)) collectSchemaProps(schema.items, into, depth + 1, doc, prefix);
+  if (isRecord(schema.items)) collectSchemaProps(schema.items, paths, leaves, depth + 1, doc, prefix);
   else if (Array.isArray(schema.items)) {
-    for (const item of schema.items) collectSchemaProps(item, into, depth + 1, doc, prefix);
+    for (const item of schema.items) collectSchemaProps(item, paths, leaves, depth + 1, doc, prefix);
   }
-  for (const key of ["anyOf", "oneOf", "allOf"]) {
+  for (const key of UNION_KEYS) {
     const branches = schema[key];
     if (Array.isArray(branches)) {
-      for (const branch of branches) collectSchemaProps(branch, into, depth + 1, doc, prefix);
+      for (const branch of branches) collectSchemaProps(branch, paths, leaves, depth + 1, doc, prefix);
     }
   }
   // Unreferenced $defs/$definitions are skipped: definitions alone must not satisfy fingerprints.
 }
 
+export function analyzeSchema(info: ToolInfoLike): SchemaAnalysis {
+  const paths = new Set<string>();
+  const leaves = new Set<string>();
+  collectSchemaProps(info.parameters, paths, leaves, 0);
+  return { paths, leaves };
+}
+
 export function schemaProps(info: ToolInfoLike): Set<string> {
-  const props = new Set<string>();
-  collectSchemaProps(info.parameters, props, 0);
-  return props;
+  return analyzeSchema(info).paths;
+}
+
+export function matchesSchemaAnalysis(adapter: SubagentAdapter, analysis: SchemaAnalysis): boolean {
+  for (const prop of adapter.requiredProps) if (!analysis.paths.has(prop)) return false;
+  for (const prop of adapter.forbiddenProps) if (analysis.leaves.has(prop)) return false;
+  return true;
 }
 
 export function matchesSchema(adapter: SubagentAdapter, props: ReadonlySet<string>): boolean {
@@ -235,19 +276,53 @@ export function matchesSchema(adapter: SubagentAdapter, props: ReadonlySet<strin
   });
 }
 
-export function selectAdapter(toolName: string, input: Record<string, unknown>, tools?: readonly ToolInfoLike[]): AdapterSelection {
-  const candidates = ADAPTERS.filter((a) => a.toolNames.includes(toolName));
-  if (candidates.length === 0) return { kind: "none" };
-  const infoProps = (tools ?? []).filter((i) => i.name === toolName).map((i) => schemaProps(i));
-  const installed = infoProps.length === 0 ? [] : candidates.filter((a) => infoProps.some((props) => matchesSchema(a, props)));
-  const pool = installed.length > 0 ? installed : candidates.filter((a) => a.fallbackProps.some((p) => Object.hasOwn(input, p)));
-  const matched: Array<{ adapter: SubagentAdapter; slots: CallSlot[] }> = [];
+export function selectAdapter(
+  toolName: string,
+  input: Record<string, unknown>,
+  tools?: readonly ToolInfoLike[],
+): AdapterSelection {
+  const candidates = ADAPTERS_BY_TOOL.get(toolName);
+  if (!candidates || candidates.length === 0) return { kind: "none" };
+  let analyses: SchemaAnalysis[] | undefined;
+  if (tools && tools.length > 0) {
+    for (const info of tools) {
+      if (info.name !== toolName) continue;
+      if (!analyses) analyses = [analyzeSchema(info)];
+      else analyses.push(analyzeSchema(info));
+    }
+  }
+  let pool: SubagentAdapter[] | undefined;
+  if (analyses) {
+    for (const adapter of candidates) {
+      for (const analysis of analyses) {
+        if (matchesSchemaAnalysis(adapter, analysis)) {
+          if (!pool) pool = [adapter];
+          else pool.push(adapter);
+          break;
+        }
+      }
+    }
+  }
+  if (!pool) {
+    for (const adapter of candidates) {
+      if (adapter.fallbackProps.some((p) => Object.hasOwn(input, p))) {
+        if (!pool) pool = [adapter];
+        else pool.push(adapter);
+      }
+    }
+  }
+  if (!pool) return { kind: "none" };
+  let firstMatch: { adapter: SubagentAdapter; slots: CallSlot[] } | undefined;
+  let ambiguous: SubagentAdapter[] | undefined;
   for (const adapter of pool) {
     const slots = adapter.collect(input);
-    if (slots.length > 0) matched.push({ adapter, slots });
+    if (slots.length === 0) continue;
+    if (!firstMatch) firstMatch = { adapter, slots };
+    else if (!ambiguous) ambiguous = [firstMatch.adapter, adapter];
+    else ambiguous.push(adapter);
   }
-  if (matched.length === 1) return { kind: "match", adapter: matched[0]!.adapter, slots: matched[0]!.slots };
-  return matched.length === 0 ? { kind: "none" } : { kind: "ambiguous", adapters: matched.map((e) => e.adapter) };
+  if (ambiguous) return { kind: "ambiguous", adapters: ambiguous };
+  return firstMatch ? { kind: "match", adapter: firstMatch.adapter, slots: firstMatch.slots } : { kind: "none" };
 }
 
 export function normalizeSelector(selector: string, dialect: SelectorDialect): ModelSpec | undefined {

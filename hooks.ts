@@ -80,6 +80,98 @@ export function handleBeforeSubagentSpawn(
   }
 }
 
+type SlotCheck = { ok: true; spec: ModelSpec } | { ok: false; tail: string; outcome: string };
+
+function validateSlot(
+  ctx: ExtensionContextLike,
+  selector: string,
+  adapter: { id: string; label: string; dialect: Parameters<typeof normalizeSelector>[1] },
+  modelRef: CurrentModelRef,
+  snapshotRef: { current: RegistrySnapshot | undefined },
+): SlotCheck {
+  const spec = normalizeSelector(selector, adapter.dialect);
+  if (!spec) {
+    return {
+      ok: false,
+      tail: `cannot route ${adapter.label}; using its default model`,
+      outcome: "skipped: selector not expressible in plugin dialect",
+    };
+  }
+  const snap = (): RegistrySnapshot => (snapshotRef.current ??= createRegistrySnapshot());
+  if (!adapter.dialect.allowBareId && selectorKind(ctx, spec.base, snap()) !== "provider-id") {
+    return {
+      ok: false,
+      tail: `cannot route ${adapter.label}; using its default model`,
+      outcome: "skipped: selector not confirmed as provider/id",
+    };
+  }
+  if (adapter.dialect.uniqueBareId && bareSelectorUnique(ctx, spec.base, snap(), modelRef) === false) {
+    return {
+      ok: false,
+      tail: "the bare model id matches more than one provider; use provider/id",
+      outcome: "skipped: bare id matches multiple providers",
+    };
+  }
+  if (selectorResolvable(ctx, spec.base, snap()) === false) {
+    return {
+      ok: false,
+      tail: "using the default model for this subagent delegation",
+      outcome: "skipped: selector unresolvable",
+    };
+  }
+  return { ok: true, spec };
+}
+
+function routeToolSlots(
+  ctx: ExtensionContextLike,
+  state: SessionState,
+  selection: Extract<ReturnType<typeof selectAdapter>, { kind: "match" }>,
+): void {
+  const modelRef = currentModelRef(ctx);
+  if (!modelRef) return;
+  const { adapter, slots } = selection;
+  if (state.paused) {
+    for (const s of slots) {
+      logRoute(state, "tool", s.agentName, "skipped: session paused", {
+        main: formatModelRef(modelRef),
+        adapter: adapter.id,
+      });
+    }
+    return;
+  }
+  const profile = findProfile(readConfig(ctx.cwd, sessionSelection(state)), modelRef);
+  if (!profile) {
+    for (const s of slots) {
+      logRoute(state, "tool", s.agentName, "skipped: no matching profile", {
+        main: formatModelRef(modelRef),
+        adapter: adapter.id,
+      });
+    }
+    return;
+  }
+  const slotChecks = slots.length > 1 ? new Map<string, SlotCheck>() : undefined;
+  const snapshotRef: { current: RegistrySnapshot | undefined } = { current: undefined };
+  for (const slot of slots) {
+    const selector = pickSubagentSelector(profile, slot.agentName);
+    if (!selector) {
+      logRoute(state, "tool", slot.agentName, "skipped: no selector for agent", { main: profile.main, adapter: adapter.id });
+      continue;
+    }
+    let check = slotChecks?.get(selector);
+    if (!check) {
+      check = validateSlot(ctx, selector, adapter, modelRef, snapshotRef);
+      slotChecks?.set(selector, check);
+    }
+    if (!check.ok) {
+      warnUnresolvableOnce(ctx, state, selector, check.tail);
+      logRoute(state, "tool", slot.agentName, check.outcome, { main: profile.main, selector, adapter: adapter.id });
+      continue;
+    }
+    applyModelSpec(slot, check.spec, adapter.dialect);
+    logRoute(state, "tool", slot.agentName, "routed", { main: profile.main, selector, adapter: adapter.id });
+  }
+}
+
 export function handleToolCall(
   event: ToolCallEventLike,
   ctx: ExtensionContextLike,
@@ -93,76 +185,7 @@ export function handleToolCall(
     const selection = selectAdapter(event.toolName, input as Record<string, unknown>, readToolInfos(pi));
     if (selection.kind === "ambiguous") return warnAdapterConflictOnce(ctx, state, event.toolName, selection.adapters);
     if (selection.kind === "none") return;
-    const modelRef = currentModelRef(ctx);
-    if (!modelRef) return;
-    const { adapter, slots } = selection;
-    if (state.paused) {
-      for (const s of slots) {
-        logRoute(state, "tool", s.agentName, "skipped: session paused", {
-          main: formatModelRef(modelRef),
-          adapter: adapter.id,
-        });
-      }
-      return;
-    }
-    const profile = findProfile(readConfig(ctx.cwd, sessionSelection(state)), modelRef);
-    if (!profile) {
-      for (const s of slots) {
-        logRoute(state, "tool", s.agentName, "skipped: no matching profile", {
-          main: formatModelRef(modelRef),
-          adapter: adapter.id,
-        });
-      }
-      return;
-    }
-    type SlotCheck = { ok: true; spec: ModelSpec } | { ok: false; tail: string; outcome: string };
-    const slotChecks = slots.length > 1 ? new Map<string, SlotCheck>() : undefined;
-    let snapshot: RegistrySnapshot | undefined;
-    const validate = (selector: string): SlotCheck => {
-      const cached = slotChecks?.get(selector);
-      if (cached) return cached;
-      const run = (): SlotCheck => {
-        const spec = normalizeSelector(selector, adapter.dialect);
-        if (!spec) {
-          return { ok: false, tail: `cannot route ${adapter.label}; using its default model`, outcome: "skipped: selector not expressible in plugin dialect" };
-        }
-        if (!adapter.dialect.allowBareId) {
-          snapshot ??= createRegistrySnapshot();
-          if (selectorKind(ctx, spec.base, snapshot) !== "provider-id") {
-            return { ok: false, tail: `cannot route ${adapter.label}; using its default model`, outcome: "skipped: selector not confirmed as provider/id" };
-          }
-        }
-        if (adapter.dialect.uniqueBareId) {
-          snapshot ??= createRegistrySnapshot();
-          if (bareSelectorUnique(ctx, spec.base, snapshot, modelRef) === false) {
-            return { ok: false, tail: "the bare model id matches more than one provider; use provider/id", outcome: "skipped: bare id matches multiple providers" };
-          }
-        }
-        snapshot ??= createRegistrySnapshot();
-        if (selectorResolvable(ctx, spec.base, snapshot) === false) {
-          return { ok: false, tail: "using the default model for this subagent delegation", outcome: "skipped: selector unresolvable" };
-        }
-        return { ok: true, spec };
-      };
-      const result = run();
-      slotChecks?.set(selector, result);
-      return result;
-    };
-    for (const slot of slots) {
-      const selector = pickSubagentSelector(profile, slot.agentName);
-      if (!selector) {
-        logRoute(state, "tool", slot.agentName, "skipped: no selector for agent", { main: profile.main, adapter: adapter.id });
-        continue;
-      }
-      const check = validate(selector);
-      if (!check.ok) {
-        warnUnresolvableOnce(ctx, state, selector, check.tail);
-        logRoute(state, "tool", slot.agentName, check.outcome, { main: profile.main, selector, adapter: adapter.id });
-        continue;
-      }
-      applyModelSpec(slot, check.spec, adapter.dialect);
-      logRoute(state, "tool", slot.agentName, "routed", { main: profile.main, selector, adapter: adapter.id });
-    }
+    routeToolSlots(ctx, state, selection);
     // Mutate event.input in place and return undefined: upstream expects in-place mutation,
     // and returning { input } on omp would overwrite another extension's last-wins input.
   } catch {}
