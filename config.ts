@@ -220,12 +220,95 @@ function globToRegExp(pattern: string): RegExp {
   return re;
 }
 
-export function findProfile(config: EffectiveConfig | { profiles: Profile[] }, model: CurrentModelRef | undefined): Profile | undefined {
-  if (!model || !model.id || config.profiles.length === 0) return undefined;
+interface IndexedGlob {
+  index: number;
+  prefix: string;
+  re: RegExp;
+}
+
+interface ProfileIndex {
+  exact: Map<string, number>;
+  starGlobs: IndexedGlob[];
+  globsByProvider: Map<string, IndexedGlob[]>;
+  globsByChar: Map<string, IndexedGlob[]>;
+}
+
+const profileIndexCache = new WeakMap<Profile[], ProfileIndex>();
+
+function pushGlobBucket(map: Map<string, IndexedGlob[]>, key: string, entry: IndexedGlob): void {
+  const bucket = map.get(key);
+  if (bucket) bucket.push(entry);
+  else map.set(key, [entry]);
+}
+
+function buildProfileIndex(profiles: Profile[]): ProfileIndex {
+  const exact = new Map<string, number>();
+  const starGlobs: IndexedGlob[] = [];
+  const globsByProvider = new Map<string, IndexedGlob[]>();
+  const globsByChar = new Map<string, IndexedGlob[]>();
+  for (let index = 0; index < profiles.length; index += 1) {
+    const main = profiles[index]!.main.toLowerCase();
+    const firstStar = main.indexOf("*");
+    if (firstStar < 0) {
+      if (!exact.has(main)) exact.set(main, index);
+      continue;
+    }
+    const entry: IndexedGlob = { index, prefix: main.slice(0, firstStar), re: globToRegExp(main) };
+    if (firstStar === 0) {
+      starGlobs.push(entry);
+      continue;
+    }
+    const slash = main.indexOf("/");
+    if (slash > 0 && slash < firstStar) pushGlobBucket(globsByProvider, main.slice(0, slash), entry);
+    else pushGlobBucket(globsByChar, main[0]!, entry);
+  }
+  return { exact, starGlobs, globsByProvider, globsByChar };
+}
+
+export function findProfile(
+  config: EffectiveConfig | { profiles: Profile[] },
+  model: CurrentModelRef | undefined,
+  limit = config.profiles.length,
+): Profile | undefined {
+  const end = Math.min(limit, config.profiles.length);
+  if (!model || !model.id || end <= 0) return undefined;
   const provider = model.provider.toLowerCase();
   const id = model.id.toLowerCase();
   const full = provider ? `${provider}/${id}` : id;
-  for (const profile of config.profiles) {
+  const idx = profileIndexCache.get(config.profiles);
+  if (idx) {
+    let best = end;
+    const ef = idx.exact.get(full);
+    if (ef !== undefined && ef < best) best = ef;
+    if (full !== id) {
+      const ei = idx.exact.get(id);
+      if (ei !== undefined && ei < best) best = ei;
+    }
+    const scan = (list: readonly IndexedGlob[] | undefined, target: string): void => {
+      if (!list) return;
+      for (let i = 0; i < list.length; i += 1) {
+        const g = list[i]!;
+        if (g.index >= best) break;
+        if ((g.prefix.length === 0 || target.startsWith(g.prefix)) && g.re.test(target)) {
+          best = g.index;
+          break;
+        }
+      }
+    };
+    scan(idx.starGlobs, full);
+    scan(idx.globsByChar.get(full[0]!), full);
+    const fSlash = full.indexOf("/");
+    if (fSlash > 0) scan(idx.globsByProvider.get(full.slice(0, fSlash)), full);
+    if (full !== id) {
+      scan(idx.starGlobs, id);
+      scan(idx.globsByChar.get(id[0]!), id);
+      const iSlash = id.indexOf("/");
+      if (iSlash > 0) scan(idx.globsByProvider.get(id.slice(0, iSlash)), id);
+    }
+    return best < end ? config.profiles[best] : undefined;
+  }
+  for (let i = 0; i < end; i += 1) {
+    const profile = config.profiles[i]!;
     const main = profile.main.toLowerCase();
     if (main.includes("*")) {
       const re = globToRegExp(main);
@@ -370,6 +453,7 @@ function normalizeProfiles(rawProfiles: unknown[], scope: string): { profiles: P
     const main = record.main.trim();
     profiles.push(agentMatch === undefined ? { main, subagents } : { main, subagents, agentMatch });
   }
+  if (profiles.length > 0) profileIndexCache.set(profiles, buildProfileIndex(profiles));
   return { profiles, warnings };
 }
 
