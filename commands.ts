@@ -766,7 +766,7 @@ function checkProfiles(
       if (probe?.kind === "reference") probeRef = selectorRefs(probe)[0];
     }
     if (probeRef) {
-      const earlier = findProfile({ profiles: profiles.slice(0, index) }, probeRef);
+      const earlier = findProfile({ profiles }, probeRef, index);
       if (earlier) {
         issues.add(`Preset "${preset}" profile "${profile.main}" ${isGlob ? "may be shadowed by" : "is shadowed by"} earlier profile "${earlier.main}".`);
       }

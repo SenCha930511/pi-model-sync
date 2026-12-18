@@ -917,4 +917,57 @@ describe("property tests for historical bug fixes", () => {
       },
     );
   });
+
+  test("P21 (ProfileIndex): indexed cached profiles match linear findProfile across glob buckets and all limits", () => {
+    const mainPool = [
+      "openai/gpt-6",
+      "OpenAI/GPT-6",
+      "gpt-6",
+      "*",
+      "*-mini",
+      "*/gpt-6",
+      "openai/gpt-*",
+      "open*/gpt-*",
+      "gpt-*",
+      "meta-llama/*",
+      "/gpt-*",
+      "together/meta-llama/*",
+    ];
+    const refPool: Array<CurrentModelRef | undefined> = [
+      undefined,
+      { provider: "", id: "" },
+      { provider: "", id: "gpt-6" },
+      { provider: "", id: "gpt-6-mini" },
+      { provider: "OpenAI", id: "gpt-6" },
+      { provider: "openai", id: "gpt-6-mini" },
+      { provider: "openai", id: "other" },
+      { provider: "", id: "meta-llama/Llama-3" },
+      { provider: "together", id: "meta-llama/Llama-3" },
+      { provider: "", id: "/gpt-x" },
+    ];
+    forall(
+      "profile-index-equivalence",
+      60,
+      (rng) => ({
+        profiles: rng.array(
+          () => ({ main: rng.pick(mainPool), subagents: `sub/${rng.string(SAFE_ALPHA, 2, 5)}` }),
+          1,
+          20,
+        ) as Profile[],
+        ref: rng.pick(refPool),
+      }),
+      ({ profiles, ref }) => {
+        const cfgPath = getGlobalConfigPath(makeTempDir());
+        writeConfig(cfgPath, { profiles });
+        const cached = projectActiveProfiles(readLayer(cfgPath).config).profiles;
+        const unindexed = [...cached];
+        for (let limit = 0; limit <= cached.length; limit += 1) {
+          const fast = findProfile({ profiles: cached }, ref, limit);
+          const slow = findProfile({ profiles: unindexed }, ref, limit);
+          expect(fast).toEqual(slow);
+          expect(fast === undefined ? -1 : cached.indexOf(fast)).toBe(slow === undefined ? -1 : unindexed.indexOf(slow));
+        }
+      },
+    );
+  });
 });
