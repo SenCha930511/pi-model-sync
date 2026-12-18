@@ -501,7 +501,7 @@ function appendLayerSummary(lines: string[], view: LayerView, header: string, st
   if (!view.exists || view.error) {
     lines.push(view.error ?? "No config file yet.");
     if (state.paused) lines.push("Session routing: paused");
-    else if (state.presetOverride !== undefined) lines.push(`Session preset: ${state.presetOverride} (not saved)`);
+    if (state.presetOverride !== undefined) lines.push(`Session preset: ${state.presetOverride} (not saved)`);
     return false;
   }
   lines.push(`Active preset: ${formatActivePreset(view.config, view.effective)}`);
