@@ -25,7 +25,7 @@ Supported plugin tools:
 | `pi-interactive-subagents` (HazAT) | `subagent` |
 | `edxeth/pi-subagents` | `subagent` |
 
-The plugin is identified from its registered tool schema, with the call shape as a fallback. An explicit per-call model is never overwritten. Resume and management calls are never given a model. Details are in [Subagent plugin support](#subagent-plugin-support).
+The plugin is identified from its registered tool schema, with the call shape as a fallback when the schema is unavailable or empty, or declares a model field. A registered tool schema with properties but no model field is not claimed. An explicit per-call model is never overwritten. Resume and management calls are never given a model. Details are in [Subagent plugin support](#subagent-plugin-support).
 
 ## Installation
 
@@ -132,7 +132,7 @@ A minimal named-preset config looks like this:
 `before_subagent_spawn` fires in the spawning session, including nested spawns.
 
 1. Read the spawning session's current model.
-2. Leave the spawn alone when it carries an explicit per-call model: the event reports an `invocationKind` but no `modelRole`, and none of its patterns matches the current model. A spawn with a model role, a pattern list that includes the current model, or a host that does not report `invocationKind` stays routable.
+2. Leave the spawn alone when it carries an explicit per-call model: the event reports an `invocationKind` but no `modelRole`, has at least one non-blank pattern, and no reference pattern matches the current model. `@alias` and glob patterns cannot match the current model as references, so a list containing them is treated as explicit. A spawn with a model role, a pattern list that includes the current model, or a host that does not report `invocationKind` stays routable.
 3. Find the first profile whose `main` matches that model.
 4. Pick the subagent selector with the exact agent key, an optional case-insensitive pass when `agentMatch` is `"case-insensitive"`, then the `"*"` default.
 5. Validate the selector with `ctx.models.resolve()`.
@@ -170,7 +170,7 @@ These commands change only the current session and never write a config file, so
 - `/model-sync status [off]` prints the routing state and sets the status bar when the host has one. `status off` clears the bar. Other session commands update the bar only while it is enabled.
 - `/model-sync log [clear]` prints the last 50 routing decisions for this session, including skipped selectors and their reasons.
 
-Two nearby commands are not session controls: `/model-sync doctor` is read-only but scans the active and inactive layers, every preset, and every profile, reporting unknown keys, unselected or dangling `activePreset` values, shadowed rules with the layer named, selectors the host or installed plugins cannot resolve, and agent keys that differ only by case. `/model-sync init` writes a starter named preset from the current model; it refuses to overwrite an existing file and reports a corrupt one instead of overwriting it.
+Two nearby commands are not session controls: `/model-sync doctor` is read-only but scans the active and inactive layers, every preset, and every profile, reporting unknown keys, unselected or dangling `activePreset` values, shadowed or overlapping rules with the layer named, selectors the host or installed plugins cannot resolve, and agent keys that differ only by case. Shadow detection compares raw profile mains: equal literal mains are reported as shadowed, and a literal/glob or glob/glob overlap is reported as possibly shadowed, including partial overlaps such as `openai/*-4` before `openai/gpt-*`. A literal `:level` main is compared as written. While the session is paused, `list` and `show` still display the session preset. `/model-sync init` writes a starter named preset from the current model; it refuses to overwrite an existing file and reports a corrupt one instead of overwriting it.
 
 Writes still target the on-disk active preset while a session override is active; the command tells you when that happens.
 
@@ -319,7 +319,7 @@ At `tool_call` time the extension identifies the plugin behind the call and inje
 1. The tool name must be one of the adapter tool names (`subagent` or `Agent`).
 2. `pi.getAllTools()` is read once. Each adapter declares required property **paths**, dot-joined from the schema root (`@mjakl/pi-subagent` requires `calls` and `calls.model`), and forbidden property names that disqualify at any depth. Paths are collected through `properties`, `items`, `anyOf`, `oneOf`, and `allOf` (array items and union branches extend their property), and local `$ref` targets are expanded at the referencing position following RFC 6901 escapes and array indices. Unreferenced `$defs`/`definitions` contribute nothing, so a `model` field nested under another object or left in an unused definition cannot satisfy a fingerprint.
 3. Adapters whose required paths are present and whose forbidden names are absent become candidates. The call shape then picks the adapter that can actually inject into this input.
-4. A host without `getAllTools()`, or a schema that no longer matches, falls back to a stricter call-shape check. The fallback requires an adapter-specific marker property, so an ambiguous `{agent, task}` shape is not claimed.
+4. A host without `getAllTools()`, a schema with no properties, or a schema that matches no adapter but declares a `model` field falls back to a stricter call-shape check. The fallback requires an adapter-specific marker property, so an ambiguous `{agent, task}` shape is not claimed. A registered tool schema with properties but no `model` field is never claimed.
 5. If more than one adapter still matches, the call is skipped with a one-time TUI warning. This is a setup problem, not a per-call guess.
 
 An adapter only claims a call when it can inject into it. An explicit model, a resume, or a management action yields no slot and therefore no adapter.
@@ -348,7 +348,7 @@ Routing starts only after the host registers the plugin's tool. A plugin that fa
 ### `pi-subagents` (nicobailon)
 
 - Input: a direct `{ agent, task }` call, `tasks[]` items, `chain[]` steps, or a `workflow`.
-- Direct calls and `tasks[]` items are slots when they have an `agent` and no `model`. `chain[]` steps are collected recursively through `parallel` arrays.
+- Direct calls and `tasks[]` items are slots when they have an `agent` and no `model`. `chain[]` steps are collected recursively through `parallel` arrays; `parallel` is not interpreted inside `tasks[]`, `@mjakl` `calls[]`, or edxeth `children[]`.
 - An explicit top-level `model`, `options.model`, or per-item `model` wins and is never overwritten.
 - A non-blank `action` is a management call and is skipped.
 - A `workflow` is a default-only seam. The profile `"*"` selector is injected as the top-level model, which becomes the workflow children's default. A child that names its own model keeps it. The script's internal agent names are not visible to `tool_call`.
@@ -385,7 +385,7 @@ Routing starts only after the host registers the plugin's tool. A plugin that fa
 - **Resume and management calls are never given a model.** `action` (nicobailon), `resume` (`@tintinweb`, `@gotgenes`), and `resumeSessionId` (HazAT) are left untouched.
 - **Agent keys are case-sensitive by default.** The extension tries the exact key first, then `"*"`. Set `"agentMatch": "case-insensitive"` on the profile to add a case-insensitive pass before `"*"`.
 - An unresolvable selector, or one the adapter cannot express (`@alias`, glob, or a bare id where unsupported), is not injected. The plugin's default routing applies and a one-time TUI warning appears.
-- Under omp, selectors are validated with `ctx.models.resolve()`. Under upstream pi they are checked against `modelRegistry`: a leading `@` is unresolvable, a known `:level` suffix is stripped, a glob is passed through, and `provider/id` or a bare id is looked up. A `provider/id` selector must also report configured auth through `hasConfiguredAuth()`. If the provider reading misses, the whole base is retried as a bare id, because model ids may contain `/`. Comparisons are case-sensitive because the child resolves ids exactly.
+- Under omp, selectors are validated with `ctx.models.resolve()`. Under upstream pi they are checked against `modelRegistry`: a leading `@` is unresolvable, a known `:level` suffix is stripped, a glob is passed through, and `provider/id` or a bare id is looked up. A `provider/id` selector must also report configured auth through `hasConfiguredAuth()`. If the provider reading misses, the whole base is retried as a bare id, because model ids may contain `/`. Provider names are compared case-insensitively; model ids remain case-sensitive because the child resolves ids exactly.
 - Calls that bypass `tool_call` are not intercepted. This includes workflow scripts (apart from the top-level default), agent mentions, `/subagent` commands, service APIs, and cross-extension RPC.
 
 ## `/model-sync` command
@@ -411,7 +411,7 @@ All command help, output, notifications, and config error messages are in Englis
 | `/model-sync pause` | Pause routing for this session |
 | `/model-sync resume` | Resume routing for this session |
 | `/model-sync log [clear]` | Show or clear the last 50 routing decisions for this session |
-| `/model-sync doctor` | Scan both layers for unknown keys, unselected or dangling `activePreset` values, shadowed rules, selector gaps, and case-only agent keys |
+| `/model-sync doctor` | Scan both layers for unknown keys, unselected or dangling `activePreset` values, shadowed or overlapping rules, selector gaps, and case-only agent keys |
 | `/model-sync init` | Create a starter preset from the current model |
 | `/model-sync help` | Show the top-level usage |
 | `/model-sync preset help` | Show the preset usage |
@@ -483,10 +483,12 @@ It covers:
 - release version consistency;
 - release helper `node:test` suites;
 - the runtime load graph (`scripts/test-load-graph.ts`);
-- Bun behavioral suites (`test/portable.test.ts`, `test/adapters.test.ts`, `test/commands.test.ts`, `test/features.test.ts`, `test/resolver.test.ts`, `test/posix.test.ts`);
+- Bun behavioral suites (`test/portable.test.ts`, `test/adapters.test.ts`, `test/commands.test.ts`, `test/features.test.ts`, `test/resolver.test.ts`, `test/posix.test.ts`, `test/properties.test.ts`);
 - packed-tarball installation, isolated-home `omp` loading, and upstream pi RPC execution of `/model-sync list` (`scripts/test-packed.mjs`).
 
-The adapter suite covers schema fingerprints, same-named tool separation, call-shape fallback, ambiguity handling, explicit-model and resume guards, selector dialects, and model injection. The portable suite covers config paths, parsing, projection, matching, the spawn and `tool_call` hooks, commands, and completions. The command, feature, and resolver suites cover command guards, session overrides, pause and resume, status, route log, doctor, init, interactive preset use, completion, and selector resolution. `npm run test:unit` enforces a per-file coverage ratchet of 88% lines and 95% functions; the POSIX-only symlink test runs in `test:posix`.
+Two extra checks run outside `npm run check`. `python3 scripts/verify-invariants.py` runs the Z3 proofs and live Bun checks, and `--self-test` verifies each registered mutation is caught. `bun scripts/bench.ts` runs the interleaved A/B micro-benchmark.
+
+The adapter suite covers schema fingerprints, same-named tool separation, call-shape fallback, ambiguity handling, explicit-model and resume guards, selector dialects, and model injection. The portable suite covers config paths, parsing, projection, matching, the spawn and `tool_call` hooks, commands, and completions. The command, feature, and resolver suites cover command guards, session overrides, pause and resume, status, route log, doctor, init, interactive preset use, completion, and selector resolution. `test/properties.test.ts` and `test/pbt.ts` hold seeded property tests for historical regressions and indexed fast paths. `npm run test:unit` enforces a per-file coverage ratchet of 88% lines and 95% functions; the POSIX-only symlink test runs in `test:posix`.
 
 Manual host verification is still useful for interactive UX. Load the extension with a throwaway config:
 
