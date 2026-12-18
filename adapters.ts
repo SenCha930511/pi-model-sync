@@ -318,7 +318,7 @@ export function selectAdapter(
     }
   }
   const schemaAllowsFallback =
-    !analyses || analyses.some((analysis) => analysis.paths.size === 0 || analysis.leaves.has("model"));
+    !analyses || analyses.every((analysis) => analysis.paths.size === 0 || analysis.leaves.has("model"));
   if (!pool && schemaAllowsFallback) {
     for (const adapter of candidates) {
       if (adapter.fallbackProps.some((p) => Object.hasOwn(input, p))) {

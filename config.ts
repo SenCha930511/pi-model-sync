@@ -260,15 +260,34 @@ export function profileMainsOverlap(
 ): boolean {
   const a = typeof left === "string" ? profileMainPattern(left) : left;
   const b = typeof right === "string" ? profileMainPattern(right) : right;
-  if (a.star < 0 && b.star < 0) return a.lower === b.lower;
+  if (a.star < 0 && b.star < 0) {
+    if (a.lower === b.lower) return true;
+    const aSlash = a.lower.indexOf("/");
+    if (aSlash > 0 && a.lower.slice(aSlash + 1) === b.lower) return true;
+    const bSlash = b.lower.indexOf("/");
+    return bSlash > 0 && b.lower.slice(bSlash + 1) === a.lower;
+  }
   if (a.star >= 0 && b.star >= 0) {
-    if (a.prefix && b.prefix && !a.prefix.startsWith(b.prefix) && !b.prefix.startsWith(a.prefix)) return false;
-    return globsOverlap(a.lower, b.lower);
+    const prefixesCompatible =
+      !a.prefix || !b.prefix || a.prefix.startsWith(b.prefix) || b.prefix.startsWith(a.prefix);
+    if (prefixesCompatible && globsOverlap(a.lower, b.lower)) return true;
+    const aSlash = a.lower.indexOf("/");
+    if (aSlash > 0 && aSlash < a.star && globsOverlap(a.lower.slice(aSlash + 1), b.lower)) return true;
+    const bSlash = b.lower.indexOf("/");
+    return bSlash > 0 && bSlash < b.star && globsOverlap(b.lower.slice(bSlash + 1), a.lower);
   }
   const glob = a.star >= 0 ? a : b;
   const literal = a.star >= 0 ? b : a;
-  if (glob.prefix && !literal.lower.startsWith(glob.prefix)) return false;
-  return globToRegExp(glob.lower).test(literal.lower);
+  const re = globToRegExp(glob.lower);
+  if (re.test(literal.lower)) return true;
+  const literalSlash = literal.lower.indexOf("/");
+  if (literalSlash > 0 && re.test(literal.lower.slice(literalSlash + 1))) return true;
+  const globSlash = glob.lower.indexOf("/");
+  if (globSlash > 0 && globSlash < glob.star) {
+    const provider = glob.lower.slice(0, globSlash);
+    if (re.test(`${provider}/${literal.lower}`)) return true;
+  }
+  return false;
 }
 
 interface IndexedGlob {
