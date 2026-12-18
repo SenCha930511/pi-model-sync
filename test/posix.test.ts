@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { projectActiveProfiles, readConfig, readLayer, resolveActiveLayer, writeConfig } from "../config";
 import { createHostHarness } from "./harness";
+import { forall } from "./pbt";
 
 const tempRoots: string[] = [];
 const readonlyDirs: string[] = [];
@@ -157,5 +158,34 @@ describe("POSIX filesystem invariants", () => {
     writeConfig(link, { profiles: [{ main: "*", subagents: "openai/mini" }] });
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(projectActiveProfiles(readLayer(real).config).profiles).toHaveLength(1);
+  });
+
+  test("P15 (1b3b40a): symlink chains resolve iff depth <= 8 without replacing head link", () => {
+    forall(
+      "symlink-chain-depth",
+      20,
+      (rng) => ({ depth: rng.int(1, 11), sub: `openai/m-${rng.int(1, 999)}` }),
+      ({ depth, sub }) => {
+        const dir = makeTempDir("chain-");
+        const head = path.join(dir, "head.json");
+        let cur = head;
+        for (let i = 0; i < depth; i += 1) {
+          const next = path.join(dir, `hop-${i}.json`);
+          symlinkSync(next, cur);
+          cur = next;
+        }
+        writeFileSync(cur, JSON.stringify({ profiles: [] }));
+        if (depth <= 8) {
+          writeConfig(head, { profiles: [{ main: "*", subagents: sub }] });
+          expect(lstatSync(head).isSymbolicLink()).toBe(true);
+          expect(projectActiveProfiles(readLayer(head).config).profiles[0]?.subagents).toBe(sub);
+          expect(projectActiveProfiles(readLayer(cur).config).profiles[0]?.subagents).toBe(sub);
+        } else {
+          expect(() => writeConfig(head, { profiles: [{ main: "*", subagents: sub }] })).toThrow(/cannot resolve/);
+          expect(lstatSync(head).isSymbolicLink()).toBe(true);
+          expect(projectActiveProfiles(readLayer(cur).config).profiles).toEqual([]);
+        }
+      },
+    );
   });
 });
