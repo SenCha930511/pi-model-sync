@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { cpus, loadavg, tmpdir } from "node:os";
 import path from "node:path";
@@ -23,7 +24,6 @@ interface RunSample {
 
 interface Scenario {
   name: string;
-  iters: number;
   run: (api: LoadedApi) => Promise<RunSample> | RunSample;
 }
 
@@ -116,6 +116,7 @@ function createScenarios(dir: string): Scenario[] {
 
   const cfg100 = path.join(dir, "sync-100.json");
   const cfg500 = path.join(dir, "sync-500.json");
+  const cfgDoctor = path.join(dir, "sync-doctor.json");
 
   const nicobailonTool = {
     name: "subagent",
@@ -202,13 +203,20 @@ function createScenarios(dir: string): Scenario[] {
       activePreset: "daily",
       presets: { daily: profiles500 },
     });
+    api.config.writeConfig(cfgDoctor, {
+      activePreset: "daily",
+      presets: {
+        daily: profiles100.slice(0, -1),
+        alt: profiles100.slice(0, 50),
+        work: profiles100.slice(25, 75),
+      },
+    });
     initialized = true;
   }
 
   return [
     {
       name: "1. findProfile (100p, late exact hit)",
-      iters: 50_000,
       run(api) {
         ensureFiles(api);
         const eff = api.config.projectActiveProfiles(api.config.readLayer(cfg100).config);
@@ -231,7 +239,6 @@ function createScenarios(dir: string): Scenario[] {
     },
     {
       name: "2. findProfile (100p, miss -> *)",
-      iters: 50_000,
       run(api) {
         ensureFiles(api);
         const eff = api.config.projectActiveProfiles(api.config.readLayer(cfg100).config);
@@ -251,7 +258,6 @@ function createScenarios(dir: string): Scenario[] {
     },
     {
       name: "3. findProfile (500p, late exact hit)",
-      iters: 20_000,
       run(api) {
         ensureFiles(api);
         const eff = api.config.projectActiveProfiles(api.config.readLayer(cfg500).config);
@@ -271,7 +277,6 @@ function createScenarios(dir: string): Scenario[] {
     },
     {
       name: "4. selectAdapter (schema, nicobailon)",
-      iters: 20_000,
       run(api) {
         const input = { agent: "explore", task: "do x" };
         let work = 0;
@@ -289,7 +294,6 @@ function createScenarios(dir: string): Scenario[] {
     },
     {
       name: "5. readConfig (cache hit, syscall bound)",
-      iters: 10_000,
       run(api) {
         ensureFiles(api);
         process.env.PI_MODEL_SYNC_CONFIG = cfg100;
@@ -308,7 +312,6 @@ function createScenarios(dir: string): Scenario[] {
     },
     {
       name: "6. handleBeforeSubagentSpawn (100p, omp)",
-      iters: 10_000,
       run(api) {
         ensureFiles(api);
         process.env.PI_MODEL_SYNC_CONFIG = cfg100;
@@ -329,7 +332,6 @@ function createScenarios(dir: string): Scenario[] {
     },
     {
       name: "7. handleToolCall (non-subagent fast)",
-      iters: 1_000_000,
       run(api) {
         const state = api.session.createSessionState();
         const events = [
@@ -347,12 +349,11 @@ function createScenarios(dir: string): Scenario[] {
           else errors += 1;
         }
         const dt = performance.now() - t0;
-        return { usPerOp: (dt * 1000) / 1_000_000, work, errors, digest: `noop=${work}` };
+        return { usPerOp: (dt * 1000) / 1_000_000, work, errors, digest: `noop=${work},err=${errors}` };
       },
     },
     {
       name: "8. handleToolCall (20-slot, 505m)",
-      iters: 500,
       run(api) {
         ensureFiles(api);
         process.env.PI_MODEL_SYNC_CONFIG = cfg100;
@@ -383,7 +384,6 @@ function createScenarios(dir: string): Scenario[] {
     },
     {
       name: "9. resolver (100 lookups/snap, 1005m)",
-      iters: 200,
       run(api) {
         const edx = api.adapters.ADAPTERS.find((a) => a.id === "edxeth")!;
         const nico = api.adapters.ADAPTERS.find((a) => a.id === "nicobailon")!;
@@ -422,10 +422,9 @@ function createScenarios(dir: string): Scenario[] {
     },
     {
       name: "10. cmdDoctor (3 presets x 50-100p, 505m)",
-      iters: 25,
       async run(api) {
         ensureFiles(api);
-        process.env.PI_MODEL_SYNC_CONFIG = cfg100;
+        process.env.PI_MODEL_SYNC_CONFIG = cfgDoctor;
         const state = api.session.createSessionState();
         const docHost = { state, pi: { getAllTools: () => [edxethTool] } };
         let lastMsg = "";
@@ -448,17 +447,17 @@ function createScenarios(dir: string): Scenario[] {
           else errors += 1;
         }
         const dt = performance.now() - t0;
+        const hash = createHash("sha256").update(lastMsg).digest("hex").slice(0, 16);
         return {
           usPerOp: (dt * 1000) / 25,
           work,
           errors,
-          digest: `doc=${work},len=${lastMsg.length}`,
+          digest: `doc=${work},hash=${hash}`,
         };
       },
     },
     {
-      name: "11. completions (add prefix, 1010 models)",
-      iters: 10_000,
+      name: "11. completions (add prefix, 505 models)",
       run(api) {
         ensureFiles(api);
         process.env.PI_MODEL_SYNC_CONFIG = cfg100;
@@ -557,8 +556,7 @@ try {
       await scenario.run(currentApi);
       const baseTimes: number[] = [];
       const newTimes: number[] = [];
-      let baseDigest = "";
-      let newDigest = "";
+      let digestMismatch = false;
       let errors = 0;
       for (let r = 0; r < runs; r += 1) {
         const a = r % 2 === 0 ? await scenario.run(baselineApi) : undefined;
@@ -566,8 +564,7 @@ try {
         const a2 = a ?? (await scenario.run(baselineApi));
         baseTimes.push(a2.usPerOp);
         newTimes.push(b.usPerOp);
-        baseDigest = a2.digest;
-        newDigest = b.digest;
+        if (a2.digest !== b.digest) digestMismatch = true;
         errors += a2.errors + b.errors;
       }
       const bMed = median(baseTimes);
@@ -580,7 +577,7 @@ try {
       const spreadA = bMax - bMin;
       const spreadB = nMax - nMin;
       const clear = Math.abs(bMed - nMed) > Math.max(spreadA, spreadB) * 0.5;
-      const mismatch = baseDigest !== newDigest ? "MISMATCH" : "";
+      const mismatch = digestMismatch ? "MISMATCH" : "";
       const status = mismatch || (errors > 0 ? "ERR" : speedup >= 1.05 && clear ? "faster" : speedup <= 0.95 && clear ? "SLOWER" : "noise");
       const fmt = (n: number) => (n < 1 ? n.toFixed(3) : n.toFixed(2));
       const fmtRange = (med: number, mn: number, mx: number) =>
