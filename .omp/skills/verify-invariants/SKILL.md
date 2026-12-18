@@ -1,11 +1,11 @@
 ---
 name: verify-invariants
-description: Verify pi-model-sync implicit invariants and optimization equivalences with Z3 5.4.1 and live Bun counterexample probes. Run when modifying layer precedence, preset projection, adapter fingerprints, selector dialects, command quoting/state machines, or indexed fast paths.
+description: Verify pi-model-sync implicit invariants and optimization equivalences with Z3 5.4.1 and live Bun fixed-behavior checks. Run when modifying layer precedence, preset projection, adapter fingerprints, selector dialects, command quoting/state machines, or indexed fast paths.
 ---
 
 # Verify pi-model-sync invariants
 
-This skill runs `scripts/verify-invariants.py`, which checks the extension's implicit safety and optimization invariants in Z3 5.4.1 and executes every discovered counterexample against the live TypeScript modules in Bun.
+This skill runs `scripts/verify-invariants.py`, which proves the extension's implicit safety and optimization invariants in Z3 5.4.1 and runs fixed-behavior checks against the live TypeScript modules in Bun. Every Z3 proof must print `PROVEN (UNSAT)` and every live check must print `LIVE CHECK Cx: true`. A failing live check is a regression, not an expected counterexample.
 
 ## Run the checks
 
@@ -14,58 +14,70 @@ python3 scripts/verify-invariants.py
 python3 scripts/verify-invariants.py --self-test
 ```
 
-Run `--self-test` after editing the verifier to confirm every proof still catches a broken model variant. Pass `--no-live` only when Bun is unavailable.
+Run `--self-test` after editing the verifier to confirm each registered mutation is still caught. Pass `--no-live` only when Bun is unavailable.
 
 ## Proven invariants
 
 | ID | Property and harm prevented | Scope, bounds, and assumptions |
 |---|---|---|
 | `I1a` | Any project config file or non-missing project stat error blocks fallback to the global layer. | All combinations of `{missing, valid, invalid, non_file, stat_err, read_err}` across project `.omp`/`.pi` and global env/`.omp`/`.pi`. |
-| `I1b` | Any stat, read, or parse/structural error on the active layer yields empty profiles. | Same filesystem state model; assumes `parseConfig` maps structural/parse errors to zero profiles. |
+| `I1b` | Any stat, read, or parse/structural error on the active layer yields empty profiles. | Derived model of `readConfig`/`projectActiveProfiles`: `profiles_nonempty = (active_fs == VALID) && has_profiles`; all filesystem states. |
 | `I1c` | `.omp` strictly outranks `.pi` on both read and default write target when neither exists. | Same filesystem state model. |
 | `I2a` | A paused session always routes zero profiles regardless of disk or override state. | All `{legacy, named} x activePreset x session` combinations. |
 | `I2b` | A named document with missing, empty, or dangling `activePreset` (and no valid session override) fails closed with a warning. | Same projection model. |
 | `I2c` | A dangling session override never falls back to the on-disk active preset. | Same projection model. |
 | `I3a` | All 6 adapter schema fingerprints are pairwise disjoint on shared `toolNames`. | All boolean valuations of required property paths and forbidden leaf names across `ADAPTERS`. |
-| `I4a` | Explicit per-call reference patterns route iff at least one pattern matches the current model. | Up to 2 pattern slots restricted to reference selectors with `invocationKind` set and `modelRole` absent. |
-| `I6a` | Exact-only dialects (`edxeth`) accept a selector only when an enumerating registry authenticates `(provider, id)`. | All combinations of slash shape, enumeration capability, and registry presence. |
-| `I7` | `quoteArg(s)` round-trips through `parseCommandLine` as one exact token and never triggers unquoted flag parsing. | Strings `s` of length <= 16 without `"` or `'`. |
+| `I3b` | A registered tool schema with properties but no `model` leaf is never claimed through `fallbackProps`. | `analyses_present`, `schema_has_properties`, `schema_has_model = top.model || nested.model || calls.model`, `fallback_eligible = !analyses_present || !schema_has_properties || schema_has_model`, zero installed adapters, `calls` input, mjakl fallback collection. |
+| `I4a` | Explicit per-call decision (invocationKind set, modelRole absent, at least one non-blank pattern) holds iff no reference pattern matches the current model. | Up to 2 pattern slots over `{ABSENT, REF_MATCH, REF_MISMATCH, ALIAS, GLOB}`; `@alias` and glob patterns never match a reference. |
+| `I4b` | A non-empty `@alias` or glob per-call pattern is treated as explicit. | Same model; `p0` is `ALIAS` or `GLOB`, `p1` is `ABSENT`. |
+| `I5a` | `openai/gpt-4` matches both `openai/*-4` and `openai/gpt-*`. | Z3 regex theory; concrete patterns. |
+| `I5b` | `openai/gpt-probe` matches `openai/gpt-*`. | Z3 regex theory; concrete literal/glob pair. |
+| `I5c` | Distinct literal mains `openai/gpt-6` and `openai/gpt-6:high` do not overlap. | Z3 string theory; raw literal comparison without `:level` parsing. |
+| `I6a` | Exact-only dialects (`edxeth`) accept a selector only when an enumerating registry authenticates `(provider, id)`. | All combinations of slash shape, malformed slash flags, enumeration capability, and registry presence. |
+| `I6b` | `normalizeSelector` and `parseSelector` agree on non-alias/non-glob references when `allowBareId` is true, and both reject malformed slashes. | Models `starts_slash` (`/leading`), `has_slash`, and `empty_after_slash` (`provider/`, `provider/:high` after `:level` strip). |
+| `I7a` | `quoteArg` round-trips exactly through `tokenizeArgs` as one intact token and never triggers flag parsing. | Strings `s` of length <= 16 without `"` or `'`; full ECMAScript `\s` set (` `, tab, LF, CR, FF, VT, NBSP, BOM, U+1680, U+2000..U+200A, U+2028, U+2029, U+202F, U+205F, U+3000); `quoteArg` quoting and `tokenizeArgs` splitting modeled as separate stages. |
+| `I7b` | An unquoted `quoteArg` value never contains whitespace, starts with `-`, or is empty. | Same string scope and two-stage model. |
 | `I8a` | `add`, `set`, and `remove` preserve canonical `subagents` shape (never `{}` or `{ "*": x }`). | Single-profile transition step from any canonical state. |
 | `I8b` | `preset remove` never leaves `activePreset` dangling. | Up to 10 presets. |
-| `I8c` | `preset rename` preserves `activePreset` validity and preset key uniqueness. | Up to 10 presets. |
-| `I8d` | `move` rejects out-of-bounds and no-op edge moves. | Up to 20 profiles and all 4 positions. |
-| `I9a` | `ProfileIndex` (min-index exact map + bounded glob scan) returns the same index as linear `findProfile` for any `limit`. | Up to 6 profiles (including duplicate literals and globs) and `0 <= limit <= N`. |
-| `I9b` | `RegistryIndex` (`providersById`) agrees with linear scans in `hasEntry`, `selectorKind`, and `bareSelectorUnique`. | Up to 6 registry entries over 5 providers (including `""`). |
+| `I8c` | `preset rename` preserves `activePreset` validity and preset key uniqueness. | 10 symbolic preset-name Ints with `1 <= n <= 10`, pairwise distinct existing names, a fresh `new_name`, and rename replacing `old_idx`. |
+| `I8d` | `move` rejects edge moves (top at 0, bottom at last, up at 0, down at last) and accepts non-edge moves. | Up to 20 profiles and all 4 positions, modeling target computation and guard separately. |
+| `I9a` | `ProfileIndex` min-index exact map + full glob scan returns the same index as linear `findProfile` for any `limit`. | Up to 6 profiles (including duplicate literals and globs) and `0 <= limit <= N`. Bucket dispatch is not modeled in Z3; `test/properties.test.ts` P21 is the differential bucket test. |
+| `I9b` | `RegistryIndex` (`providersById`) agrees with linear scans in `hasEntry`, `selectorKind`, and `bareSelectorUnique`. | Up to 6 registry entries over 5 abstract provider ids (including `""`). Case-insensitive provider matching and `allowIndex` true/false linear/indexed paths are checked live in C7. |
 | `I9c` | `SchemaAnalysis.leaves.has(prop)` equals `mentionsProp(paths, prop)`. | Dot-joined paths with `prop` length <= 4 and `prefix` length <= 6. |
-| `I9d` | `ProfileIndex` glob bucketing (`globsByProvider` and `globsByChar`) never misses a matching target string. | Non-empty literal prefixes before `*`, bounded lengths, including slash-containing model ids. |
+| `I9d` | Regex matches of representative globs imply the bucket key used by `findProfile` lookup. | Concrete provider-bucketed globs (`openai/gpt-*`, `together/meta-llama/*`) and char-bucketed globs (`gpt-*`, `open*/gpt-*`); general bucket dispatch is covered by `test/properties.test.ts` P21. |
 
-## Known counterexamples (real code findings)
+Doctor reports overlapping globs, not only fully shadowed ones. `profileMainsOverlap` matches equal literals or glob overlap case-insensitively; `checkProfiles` and `shadowWarning` say `is shadowed by` only for equal literals and `may be shadowed by` otherwise. Literal `:level` mains are compared raw, not parsed.
 
-These properties are falsified on the current codebase and confirmed live against the TypeScript exports:
+## Fixed regressions C1-C9
 
-1. **`C1` (Schema fallback claims model-less tools):** When a registered `subagent` tool lacks `model` and `calls.model`, `installed` is empty, so `selectAdapter` falls back to `fallbackProps` and still claims `{ calls: [{ agent: "scout" }] }`.
-2. **`C2` (Explicit per-call `@alias` or glob overwritten):** With `invocationKind` set and `modelRole` absent, `patterns: ["@fast"]` or `["anthropic/claude-*"]` yields empty `selectorRefs`, so `isExplicitPerCallModel` returns `false` and routes anyway.
-3. **`C3` (`doctor` glob probe false positive):** `shadowProbe` replaces `*` with `"probe"`, so `openai/gpt-probe` followed by `openai/gpt-*` reports shadowing even though `openai/gpt-6` matches only the second rule.
-4. **`C4` (`doctor` `:level` mismatch with `findProfile`):** `doctor` parses `main` with `parseSelector` (stripping `:high`), so `openai/gpt-6` followed by `openai/gpt-6:high` reports shadowing even though runtime `findProfile` matches `main` verbatim.
-5. **`C5` (`doctor` misses partial glob overlap):** `openai/*-4` followed by `openai/gpt-*` shadows `openai/gpt-4`, which `shadowProbe` misses.
-6. **`C6` (`normalizeSelector` vs `parseSelector` on malformed slashes):** For `allowBareId: true` dialects, `normalizeSelector` accepts `"provider/:high"` and `"/leading"`, both rejected by `parseSelector`.
-7. **`C7` (Mixed-case registry provider vs `doctor`):** `bareSelectorUnique` compares `modelRef.provider` case-sensitively against registry entries, while `doctor` lowercases `profileProviderRef`, disagreeing on `"OpenAI"`.
-8. **`C8` (Cyclic `chain` in exported `selectAdapter`):** Passing a cyclic `{ parallel: [...] }` object throws `RangeError` in `selectAdapter` (`handleToolCall` catches it and returns `undefined`).
-9. **`C9` (Whitespace-only non-empty subcommand level):** `/model-sync "\t"` misses `case ""` (`warning`) and hits `default` (`info`) because `sub` is not trimmed before the switch.
+These behaviors are now fixed. Each is asserted by live fixed-behavior checks in Bun and, where modeled, by the listed Z3 proof. All checks must return true.
+
+| ID | Fixed behavior | Verification |
+|---|---|---|
+| `C1` | A registered model-less tool schema is not claimed via `fallbackProps`. | Z3 `I3b`; `LIVE CHECK C1`. |
+| `C2` | Explicit `@alias` or glob per-call patterns leave the spawn untouched. | Z3 `I4a`/`I4b`; `LIVE CHECK C2`. |
+| `C3` | `doctor` warns about overlap for `openai/gpt-probe` before `openai/gpt-*` (`may be shadowed by`). | Z3 `I5b`; `LIVE CHECK C3`. |
+| `C4` | `doctor` does not report shadow for `openai/gpt-6:high` after `openai/gpt-6`. | Z3 `I5c`; `LIVE CHECK C4`. |
+| `C5` | `doctor` warns about overlap for `openai/*-4` before `openai/gpt-*`. | Z3 `I5a`; `LIVE CHECK C5`. |
+| `C6` | `normalizeSelector` rejects malformed slashes (`/leading`, `provider/`, `provider/:high`) in suffix and field dialects. | Z3 `I6b`; `LIVE CHECK C6`. |
+| `C7` | Mixed-case `OpenAI` registry provider yields `bareSelectorUnique` true, `doctor` does not report plugin rejection, and linear/indexed `hasEntry` agree. | `LIVE CHECK C7`; `I9b` map equivalence. |
+| `C8` | A cyclic nicobailon `chain` does not throw in `selectAdapter` or `handleToolCall`. | `LIVE CHECK C8`; `collectArraySlots` cycle `seen` guard. |
+| `C9` | A quoted whitespace-only top-level subcommand warns. | `LIVE CHECK C9`; `handleCommand` trims the top-level subcommand. |
 
 ## Coverage record and maintenance
 
 - **Covered files and functions:**
-  - `config.ts`: `resolveProjectLayer`, `resolveGlobalLayer`, `resolveActiveLayer`, `readLayer`, `projectActiveProfiles`, `buildProfileIndex`, `findProfile`
-  - `adapters.ts`: `ADAPTERS`, `analyzeSchema`, `matchesSchemaAnalysis`, `matchesSchema`, `selectAdapter`, `normalizeSelector`, `collectArraySlots`
+  - `config.ts`: `resolveProjectLayer`, `resolveGlobalLayer`, `resolveActiveLayer`, `readLayer`, `readConfig`, `projectActiveProfiles`, `profileMainPattern`, `profileMainsOverlap`, `globsOverlap`, `buildProfileIndex`, `findProfile`
+  - `adapters.ts`: `ADAPTERS`, `analyzeSchema`, `matchesSchemaAnalysis`, `matchesSchema`, `selectAdapter`, `collectArraySlots` (options object and cycle `seen` guard), `normalizeSelector`
   - `hooks.ts`: `isExplicitPerCallModel`, `handleBeforeSubagentSpawn`, `routeToolSlots`, `handleToolCall`
-  - `resolver.ts`: `parseSelector`, `hasEntry`, `selectorKind`, `bareSelectorUnique`, `adapterAcceptsSelector`
+  - `resolver.ts`: `parseSelector`, `createRegistrySnapshot` (`allowIndex`), `hasEntry` (linear and indexed paths), `selectorKind`, `bareSelectorUnique`, `adapterAcceptsSelector`
   - `session.ts`: `tokenizeArgs`
-  - `commands.ts`: `handleCommand`, `cmdSet`, `cmdRemove`, `cmdMove`, `cmdPresetRemove`, `cmdPresetRename`, `checkProfiles`
+  - `commands.ts`: `handleCommand`, `cmdSet`, `cmdRemove`, `cmdMove`, `cmdPresetRemove`, `cmdPresetRename`, `checkProfiles`, `cmdDoctor`, `shadowWarning`
   - `completions.ts`: `quoteArg`
-- **Last verified sync commit:** `4ceceef` (updated at the end of a change only after confirming the Z3 model and live probes match the code).
+- **Differential bucket test:** `test/properties.test.ts` P21 covers `ProfileIndex` bucket dispatch (`globsByProvider`, `globsByChar`, `starGlobs`) against linear `findProfile`.
+- **Last verified sync commit:** `51dac1204a` (updated at the end of a change only after confirming the Z3 model and live checks match the code).
 
 When a check fails after a change:
 1. Inspect whether the code intentionally changed semantics or introduced a regression.
 2. If the code broke an invariant, fix the code and keep the property unchanged.
-3. If semantics intentionally changed (for example fixing `C1`–`C9`), update the Z3 model and live probes in `scripts/verify-invariants.py`, re-run both `python3 scripts/verify-invariants.py` and `--self-test`, and update the coverage table and sync commit above.
+3. If semantics intentionally changed (for example fixing a regression C1–C9), update the Z3 model and live checks in `scripts/verify-invariants.py`, re-run both `python3 scripts/verify-invariants.py` and `--self-test`, and update the coverage table and sync commit above.

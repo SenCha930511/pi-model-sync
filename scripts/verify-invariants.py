@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Formal invariant proofs and counterexample discovery for pi-model-sync using Z3 5.4.1."""
+"""Formal invariant proofs and live fixed-behavior checks for pi-model-sync using Z3 5.4.1."""
 
 from __future__ import annotations
 
@@ -25,13 +25,6 @@ def prove(name: str, solver: z3.Solver, negated_prop: z3.BoolRef) -> tuple[bool,
     if res == z3.sat:
         return False, f"FALSIFIED (SAT): {name} -> {s.model()}"
     return False, f"INCONCLUSIVE ({res}): {name}"
-
-
-def expect_sat(name: str, solver: z3.Solver) -> tuple[bool, str, z3.ModelRef | None]:
-    res = solver.check()
-    if res == z3.sat:
-        return True, f"COUNTEREXAMPLE FOUND (SAT): {name}", solver.model()
-    return False, f"NO COUNTEREXAMPLE ({res}): {name}", None
 
 
 # ── I1: Layer Precedence & Fail-Closed Soundness ──────────────────
@@ -114,13 +107,16 @@ def check_i1(mutate: str | None = None) -> list[tuple[bool, str]]:
         ),
     )
     active_has_error = fs_error(active_fs)
-    profiles_nonempty = z3.Bool("profiles_nonempty")
+    # Derived model of readConfig / projectActiveProfiles: readConfig returns empty
+    # profiles on any layer error, and projectActiveProfiles only returns the layer's
+    # profiles when the layer parsed cleanly and contains at least one profile.
+    has_profiles = z3.Bool("has_profiles")
+    if mutate == "allow_err_profiles":
+        profiles_nonempty = z3.And(z3.Or(active_fs == VALID, active_has_error), has_profiles)
+    else:
+        profiles_nonempty = z3.And(active_fs == VALID, has_profiles)
 
     s = z3.Solver()
-    if mutate != "allow_err_profiles":
-        s.add(z3.Implies(active_has_error, z3.Not(profiles_nonempty)))
-        s.add(z3.Implies(z3.Or(active_fs == MISSING, active_fs == NON_FILE), z3.Not(profiles_nonempty)))
-
     results: list[tuple[bool, str]] = []
     # I1a: Any project file or project stat/read/invalid error prevents fallback to global
     results.append(
@@ -305,21 +301,45 @@ def check_i3(mutate: str | None = None) -> list[tuple[bool, str]]:
         )
     )
 
-    if mutate is None:
-        # Check C1: Can selectAdapter claim a model-less registered tool via fallbackProps?
-        s_c1 = z3.Solver()
-        installed_count_zero = z3.And(*[z3.Not(matches_schema(aid)) for aid in ids])
-        no_model_anywhere = z3.And(z3.Not(top["model"]), z3.Not(nested["model"]), z3.Not(paths["calls.model"]))
-        # Input has { calls: [{ agent: "scout" }] } -> mjakl fallbackProps = ["calls"]
-        input_has_calls = z3.Bool("input_has_calls")
-        mjakl_collects = input_has_calls
-        s_c1.add(installed_count_zero, no_model_anywhere, input_has_calls, mjakl_collects)
-        ok, msg, model = expect_sat("C1: registered subagent tool WITHOUT model is still claimed via fallbackProps", s_c1)
-        results.append((ok, f"{msg} (witness: tool={{agent,task,calls}}, input={{calls:[{{agent:'scout'}}]}})" if ok and model else msg))
+    # I3b: a registered schema with properties but no model leaf never enters fallbackProps.
+    analyses_present = z3.Bool("analyses_present")
+    schema_has_properties = z3.Bool("schema_has_properties")
+    schema_has_model = z3.Or(top["model"], nested["model"], paths["calls.model"])
+    installed_count_zero = z3.And(*[z3.Not(matches_schema(aid)) for aid in ids])
+    input_has_calls = z3.Bool("input_has_calls")
+    mjakl_collects = input_has_calls
+    if mutate == "allow_modelless_fallback":
+        fallback_eligible = z3.BoolVal(True)
+    else:
+        fallback_eligible = z3.Or(z3.Not(analyses_present), z3.Not(schema_has_properties), schema_has_model)
+    s3b = z3.Solver()
+    s3b.add(
+        analyses_present,
+        schema_has_properties,
+        z3.Not(schema_has_model),
+        installed_count_zero,
+        input_has_calls,
+        mjakl_collects,
+    )
+    results.append(
+        prove(
+            "I3b: registered model-less tool schema is never claimed via fallbackProps",
+            s3b,
+            z3.And(
+                analyses_present,
+                schema_has_properties,
+                z3.Not(schema_has_model),
+                installed_count_zero,
+                input_has_calls,
+                mjakl_collects,
+                fallback_eligible,
+            ),
+        )
+    )
     return results
 
 
-# ── I4: Explicit Per-Call Model Preservation (Decision 11) ────────
+# ── I4: Explicit Per-Call Model Preservation ─────────────────────
 
 
 def check_i4(mutate: str | None = None) -> list[tuple[bool, str]]:
@@ -328,80 +348,76 @@ def check_i4(mutate: str | None = None) -> list[tuple[bool, str]]:
     p0 = z3.Const("p0", PatKind)
     p1 = z3.Const("p1", PatKind)
 
-    def has_ref(p: z3.ExprRef) -> z3.BoolRef:
-        return z3.Or(p == REF_MATCH, p == REF_MISMATCH)
-
-    refs_nonempty = z3.Or(has_ref(p0), has_ref(p1))
+    patterns_nonempty = z3.Or(p0 != ABSENT, p1 != ABSENT)
     any_matches_current = z3.Or(p0 == REF_MATCH, p1 == REF_MATCH)
     if mutate == "check_only_first":
         any_matches_current = p0 == REF_MATCH
 
-    is_explicit = z3.And(has_inv, z3.Not(has_role), refs_nonempty, z3.Not(any_matches_current))
+    is_explicit = z3.And(has_inv, z3.Not(has_role), patterns_nonempty, z3.Not(any_matches_current))
 
-    all_refs_and_valid = z3.And(
-        has_inv,
-        z3.Not(has_role),
-        z3.Or(p0 != ABSENT, p1 != ABSENT),
-        z3.Implies(p0 != ABSENT, has_ref(p0)),
-        z3.Implies(p1 != ABSENT, has_ref(p1)),
-    )
     none_match = z3.And(p0 != REF_MATCH, p1 != REF_MATCH)
     s = z3.Solver()
-    results = [
+    return [
         prove(
-            "I4a: explicit reference patterns route iff at least one pattern matches current model",
+            "I4a: explicit per-call decision holds iff no pattern matches the current model (all pattern kinds)",
             s,
             z3.And(
-                all_refs_and_valid,
+                has_inv,
+                z3.Not(has_role),
+                patterns_nonempty,
                 is_explicit != none_match,
             ),
-        )
+        ),
+        prove(
+            "I4b: explicit @alias or glob per-call pattern is treated as explicit",
+            s,
+            z3.And(
+                has_inv,
+                z3.Not(has_role),
+                z3.Or(p0 == ALIAS, p0 == GLOB),
+                p1 == ABSENT,
+                z3.Not(is_explicit),
+            ),
+        ),
     ]
 
-    if mutate is None:
-        s_c2 = z3.Solver()
-        # Explicit non-reference per-call pattern (@alias or glob)
-        s_c2.add(has_inv, z3.Not(has_role), z3.Or(p0 == ALIAS, p0 == GLOB), p1 == ABSENT, z3.Not(is_explicit))
-        ok, msg, m = expect_sat("C2: explicit per-call @alias or glob pattern bypasses isExplicitPerCallModel", s_c2)
-        results.append((ok, f"{msg} (witness: p0={m[p0]})" if ok and m else msg))
-    return results
 
-
-# ── I5: Glob Shadowing & Doctor Consistency (Z3 Regex Theory) ─────
+# ── I5: Glob Overlap & Doctor Consistency (Z3 Regex Theory) ───────
 
 
 def check_i5() -> list[tuple[bool, str]]:
     any_str = z3.Star(z3.AllChar(z3.ReSort(z3.StringSort())))
-    results: list[tuple[bool, str]] = []
-
-    # C3: shadowProbe false positive: p1="openai/gpt-probe", p2="openai/gpt-*"
-    # shadowProbe(p2) -> "openai/gpt-probe", which matches p1, yet model "openai/gpt-6" matches p2 and not p1!
-    m = z3.String("m")
-    re_p1 = z3.Re("openai/gpt-probe")
-    re_p2 = z3.Concat(z3.Re("openai/gpt-"), any_str)
-    s_c3 = z3.Solver()
-    s_c3.add(z3.InRe("openai/gpt-probe", re_p1), z3.InRe(m, re_p2), z3.Not(z3.InRe(m, re_p1)), z3.Length(m) > 0)
-    ok3, msg3, mod3 = expect_sat("C3: doctor shadowProbe false positive (p1=openai/gpt-probe, p2=openai/gpt-*)", s_c3)
-    results.append((ok3, f"{msg3} (witness model={mod3[m]})" if ok3 and mod3 else msg3))
-
-    # C4: parseSelector strips :level in doctor/shadowWarning, whereas findProfile does NOT strip :level
-    prov = z3.String("prov")
-    mid = z3.String("mid")
-    s_c4 = z3.Solver()
-    full = z3.Concat(prov, z3.StringVal("/"), mid)
-    s_c4.add(prov == "openai", mid == "gpt-6:high", full != "openai/gpt-6", mid != "gpt-6")
-    ok4, msg4, _ = expect_sat("C4: doctor reports openai/gpt-6:high shadowed by openai/gpt-6 even though runtime routes it", s_c4)
-    results.append((ok4, f"{msg4} (witness model=openai/gpt-6:high)"))
-
-    # C5: partial glob overlap missed by shadowProbe: p1="openai/*-4", p2="openai/gpt-*"
-    # shadowProbe(p2)="openai/gpt-probe" does NOT match p1, yet witness "openai/gpt-4" hits p1 before p2.
-    re_c5_p1 = z3.Concat(z3.Re("openai/"), any_str, z3.Re("-4"))
-    re_c5_p2 = z3.Concat(z3.Re("openai/gpt-"), any_str)
-    s_c5 = z3.Solver()
-    s_c5.add(z3.Not(z3.InRe("openai/gpt-probe", re_c5_p1)), z3.InRe(m, re_c5_p1), z3.InRe(m, re_c5_p2))
-    ok5, msg5, mod5 = expect_sat("C5: doctor misses partial glob overlap (p1=openai/*-4, p2=openai/gpt-*)", s_c5)
-    results.append((ok5, f"{msg5} (witness model={mod5[m]})" if ok5 and mod5 else msg5))
-
+    re_openai_any4 = z3.Concat(z3.Re("openai/"), any_str, z3.Re("-4"))
+    re_openai_gpt = z3.Concat(z3.Re("openai/gpt-"), any_str)
+    s = z3.Solver()
+    results: list[tuple[bool, str]] = [
+        prove(
+            "I5a: openai/gpt-4 matches both openai/*-4 and openai/gpt-* (doctor overlap is real)",
+            s,
+            z3.Not(
+                z3.And(
+                    z3.InRe(z3.StringVal("openai/gpt-4"), re_openai_any4),
+                    z3.InRe(z3.StringVal("openai/gpt-4"), re_openai_gpt),
+                )
+            ),
+        ),
+        prove(
+            "I5b: openai/gpt-probe matches openai/gpt-* (literal/glob overlap reported as may be shadowed)",
+            s,
+            z3.Not(z3.InRe(z3.StringVal("openai/gpt-probe"), re_openai_gpt)),
+        ),
+    ]
+    lit_a = z3.String("lit_a")
+    lit_b = z3.String("lit_b")
+    s_lit = z3.Solver()
+    s_lit.add(lit_a == z3.StringVal("openai/gpt-6"), lit_b == z3.StringVal("openai/gpt-6:high"))
+    results.append(
+        prove(
+            "I5c: distinct literal mains openai/gpt-6 and openai/gpt-6:high do not overlap (raw comparison)",
+            s_lit,
+            z3.And(lit_a == lit_b),
+        )
+    )
     return results
 
 
@@ -419,9 +435,22 @@ def check_i6(mutate: str | None = None) -> list[tuple[bool, str]]:
     allow_bare = z3.Bool("allow_bare")
 
     # parseSelector (for non-alias, non-glob, after stripping :level)
-    parse_ok = z3.And(z3.Not(has_at), z3.Not(has_star), z3.Not(starts_slash), z3.Implies(has_slash, z3.Not(empty_after_slash)))
-    # normalizeSelector (for non-alias, non-glob): !allowBareId rejects only if !base.includes("/")
-    norm_ok = z3.And(z3.Not(has_at), z3.Not(has_star), z3.Or(allow_bare, has_slash))
+    parse_ok = z3.And(
+        z3.Not(has_at),
+        z3.Not(has_star),
+        z3.Not(starts_slash),
+        z3.Implies(has_slash, z3.Not(empty_after_slash)),
+    )
+    if mutate == "allow_malformed_slash":
+        norm_ok = z3.And(z3.Not(has_at), z3.Not(has_star), z3.Or(allow_bare, has_slash))
+    else:
+        norm_ok = z3.And(
+            z3.Not(has_at),
+            z3.Not(has_star),
+            z3.Not(starts_slash),
+            z3.Implies(has_slash, z3.Not(empty_after_slash)),
+            z3.Or(allow_bare, has_slash),
+        )
 
     # edxeth acceptance: allow_bare=False, allow_alias=False, allow_glob=False, requires selectorKind=="provider-id"
     edxeth_kind_prov_id = z3.And(parse_ok, has_slash, can_enum, reg_has_prov_id)
@@ -437,59 +466,83 @@ def check_i6(mutate: str | None = None) -> list[tuple[bool, str]]:
         )
     ]
 
-    if mutate is None:
-        # C6: parseSelector vs normalizeSelector disagreement on "provider/:high" or "/leading"
-        s_c6 = z3.Solver()
-        s_c6.add(allow_bare, norm_ok, z3.Not(parse_ok))
-        ok6, msg6, m6 = expect_sat("C6: normalizeSelector accepts malformed slashes rejected by parseSelector", s_c6)
-        results.append((ok6, f"{msg6} (starts_slash={m6[starts_slash]}, empty_after_slash={m6[empty_after_slash]})" if ok6 and m6 else msg6))
-
-        # C7: mixed-case registry provider disagreement between doctor (lowercased) and runtime bareSelectorUnique (exact case)
-        reg_prov = z3.String("reg_prov")
-        main_prov = z3.String("main_prov")
-        doc_prov = z3.String("doc_prov")
-        s_c7 = z3.Solver()
-        s_c7.add(reg_prov == "OpenAI", main_prov == "OpenAI", doc_prov == "openai")
-        s_c7.add(reg_prov == main_prov, reg_prov != doc_prov)
-        ok7, msg7, _ = expect_sat("C7: mixed-case registry provider passes runtime bareSelectorUnique but fails doctor lowercase check", s_c7)
-        results.append((ok7, f"{msg7} (provider='OpenAI')"))
+    s_agree = z3.Solver()
+    s_agree.add(allow_bare)
+    results.append(
+        prove(
+            "I6b: normalizeSelector and parseSelector agree on references when allowBareId is true and reject malformed slashes",
+            s_agree,
+            norm_ok != parse_ok,
+        )
+    )
     return results
 
 
 # ── I7: Command Tokenizer & Completion Quoting Round-Trip (Z3 Str) ─
 
+# ECMAScript \s character set (WhiteSpace + LineTerminator).
+JS_WHITESPACE = [
+    " ",
+    "\t",
+    "\n",
+    "\r",
+    "\f",
+    "\v",
+    "\u00a0",
+    "\ufeff",
+    "\u1680",
+    *[chr(code) for code in range(0x2000, 0x200B)],
+    "\u2028",
+    "\u2029",
+    "\u202f",
+    "\u205f",
+    "\u3000",
+]
+
 
 def check_i7(mutate: str | None = None) -> list[tuple[bool, str]]:
+    any_str = z3.Star(z3.AllChar(z3.ReSort(z3.StringSort())))
+    ws_re = z3.Union(*[z3.Re(ch) for ch in JS_WHITESPACE])
     s_val = z3.String("s_val")
     # Alphabet without quote chars (matching quoteArg precondition)
-    no_quotes = z3.And(z3.Not(z3.Contains(s_val, z3.StringVal('"'))), z3.Not(z3.Contains(s_val, z3.StringVal("'"))))
-    needs_quote = z3.Or(
-        s_val == "",
-        z3.Contains(s_val, z3.StringVal(" ")),
-        z3.PrefixOf(z3.StringVal("-"), s_val),
+    no_quotes = z3.And(
+        z3.Not(z3.Contains(s_val, z3.StringVal('"'))),
+        z3.Not(z3.Contains(s_val, z3.StringVal("'"))),
     )
-    if mutate == "no_dash_quote":
-        needs_quote = z3.Or(s_val == "", z3.Contains(s_val, z3.StringVal(" ")))
+    has_ws = z3.InRe(s_val, z3.Concat(any_str, ws_re, any_str))
+    is_empty = s_val == z3.StringVal("")
+    starts_dash = z3.PrefixOf(z3.StringVal("-"), s_val)
+    if mutate == "space_only_quote":
+        should_quote = z3.Or(is_empty, z3.Contains(s_val, z3.StringVal(" ")), starts_dash)
+    elif mutate == "no_dash_quote":
+        should_quote = z3.Or(is_empty, has_ws)
+    else:
+        should_quote = z3.Or(is_empty, has_ws, starts_dash)
 
-    quoted_str = z3.If(needs_quote, z3.Concat(z3.StringVal('"'), s_val, z3.StringVal('"')), s_val)
-    # When quoted_str starts and ends with ", tokenizer strips quotes -> value == s_val, is_quoted == True.
-    # Otherwise tokenizer keeps raw token -> value == s_val, is_quoted == False.
-    is_tok_quoted = z3.PrefixOf(z3.StringVal('"'), quoted_str)
-    parsed_val = z3.If(
-        is_tok_quoted,
-        z3.SubString(quoted_str, 1, z3.Length(quoted_str) - 2),
-        quoted_str,
-    )
-    treated_as_flag = z3.And(z3.Not(is_tok_quoted), z3.PrefixOf(z3.StringVal("-"), parsed_val))
+    # quoteArg stage: wraps empty, whitespace-containing, or dash-leading values in double quotes.
+    emitted = z3.If(should_quote, z3.Concat(z3.StringVal('"'), s_val, z3.StringVal('"')), s_val)
+
+    # tokenizeArgs stage: quoted tokens stay single tokens with quotes stripped; unquoted
+    # tokens split on whitespace and empty unquoted tokens are dropped.
+    tok_quoted = z3.PrefixOf(z3.StringVal('"'), emitted)
+    emitted_has_ws = z3.InRe(emitted, z3.Concat(any_str, ws_re, any_str))
+    tok_intact = z3.Or(tok_quoted, z3.And(z3.Not(emitted_has_ws), emitted != z3.StringVal("")))
+    tok_value = z3.If(tok_quoted, z3.SubString(emitted, 1, z3.Length(emitted) - 2), emitted)
+    treated_as_flag = z3.And(z3.Not(tok_quoted), z3.PrefixOf(z3.StringVal("-"), tok_value))
 
     solver = z3.Solver()
     solver.add(no_quotes, z3.Length(s_val) <= 16)
     return [
         prove(
-            "I7: quoteArg round-trips exactly through parseCommandLine without triggering flag parsing",
+            "I7a: quoteArg round-trips exactly through tokenizeArgs as one intact token without flag parsing",
             solver,
-            z3.Or(parsed_val != s_val, treated_as_flag),
-        )
+            z3.Or(tok_value != s_val, z3.Not(tok_intact), treated_as_flag),
+        ),
+        prove(
+            "I7b: an unquoted quoteArg value never contains whitespace, starts with '-', or is empty",
+            solver,
+            z3.And(z3.Not(tok_quoted), z3.Or(has_ws, starts_dash, is_empty)),
+        ),
     ]
 
 
@@ -546,7 +599,7 @@ def check_i8(mutate: str | None = None) -> list[tuple[bool, str]]:
     s8a.add(z3.Implies(op == 4, z3.And(is_map, has_star)))
     results.append(prove("I8a: canonical subagents shape (!isMap || nonStarCount >= 1) is inductive", s8a, z3.Not(canonical_post)))
 
-    # I8b & I8c: preset remove/rename preserve activePreset validity and name uniqueness
+    # I8b: preset remove never leaves activePreset dangling
     active_idx = z3.Int("active_idx")  # -1 = unselected, 0..N-1 = valid
     target_idx = z3.Int("target_idx")
     n_presets = z3.Int("n_presets")
@@ -558,32 +611,69 @@ def check_i8(mutate: str | None = None) -> list[tuple[bool, str]]:
     s8b.add(n_presets >= 1, n_presets <= 10, active_idx >= -1, active_idx < n_presets, can_remove)
     results.append(prove("I8b: preset remove never leaves activePreset dangling", s8b, z3.Not(active_still_valid_after_remove)))
 
-    # I8c: preset rename preserves activePreset validity and key uniqueness
+    # I8c: preset rename preserves activePreset validity and preset key uniqueness.
+    # Ten symbolic preset-name ints model the map keys; rename replaces old_idx with a fresh name.
+    name = [z3.Int(f"name_{i}") for i in range(10)]
     old_idx = z3.Int("old_idx")
-    new_is_fresh = z3.Bool("new_is_fresh")
-    new_active = z3.If(active_idx == old_idx, z3.IntVal(-2) if mutate == "rename_drops_active" else old_idx, active_idx)
-    rename_ok = z3.And(old_idx >= 0, old_idx < n_presets, new_is_fresh)
+    new_name = z3.Int("new_name")
     s8c = z3.Solver()
-    s8c.add(n_presets >= 1, n_presets <= 10, active_idx >= -1, active_idx < n_presets, rename_ok)
+    s8c.add(n_presets >= 1, n_presets <= 10)
+    s8c.add(active_idx >= -1, active_idx < n_presets)
+    s8c.add(old_idx >= 0, old_idx < n_presets)
+    for i in range(10):
+        for j in range(i + 1, 10):
+            s8c.add(z3.Implies(z3.And(i < n_presets, j < n_presets), name[i] != name[j]))
+    if mutate != "allow_duplicate_rename":
+        for i in range(10):
+            s8c.add(z3.Implies(i < n_presets, new_name != name[i]))
+    post_name = [z3.If(z3.IntVal(i) == old_idx, new_name, name[i]) for i in range(10)]
+    post_distinct = z3.And(
+        *[
+            z3.Implies(z3.And(i < n_presets, j < n_presets), post_name[i] != post_name[j])
+            for i in range(10)
+            for j in range(i + 1, 10)
+        ]
+    )
+    new_active = z3.If(active_idx == old_idx, z3.IntVal(-2) if mutate == "rename_drops_active" else old_idx, active_idx)
+    active_valid = z3.Or(new_active == -1, z3.And(new_active >= 0, new_active < n_presets))
     results.append(
         prove(
             "I8c: preset rename preserves activePreset validity and unique preset keys",
             s8c,
-            z3.Or(new_active < -1, new_active >= n_presets),
+            z3.Or(z3.Not(post_distinct), z3.Not(active_valid)),
         )
     )
 
-    # I8d: move bounds and non-noop guard
+    # I8d: move target computation and guard. Edge moves are rejected; non-edge moves are accepted.
     len_p = z3.Int("len_p")
     idx = z3.Int("idx")
     pos = z3.Int("pos")  # 0=top, 1=bottom, 2=up, 3=down
     target = z3.If(pos == 0, 0, z3.If(pos == 1, len_p - 1, z3.If(pos == 2, idx - 1, idx + 1)))
-    move_accepted = z3.And(target >= 0, target < len_p, target != idx)
     if mutate == "allow_noop_move":
-        move_accepted = z3.And(target >= 0, target < len_p)
+        rejected = z3.Or(target < 0, target >= len_p)
+    else:
+        rejected = z3.Or(target < 0, target >= len_p, target == idx)
+    edge = z3.Or(
+        z3.And(pos == 0, idx == 0),
+        z3.And(pos == 1, idx == len_p - 1),
+        z3.And(pos == 2, idx == 0),
+        z3.And(pos == 3, idx == len_p - 1),
+    )
+    non_edge = z3.Or(
+        z3.And(pos == 0, idx > 0),
+        z3.And(pos == 1, idx < len_p - 1),
+        z3.And(pos == 2, idx > 0),
+        z3.And(pos == 3, idx < len_p - 1),
+    )
     s8d = z3.Solver()
     s8d.add(len_p >= 1, len_p <= 20, idx >= 0, idx < len_p, pos >= 0, pos <= 3)
-    results.append(prove("I8d: move accepts strictly in-bounds non-edge permutations", s8d, z3.And(move_accepted, z3.Or(target < 0, target >= len_p, target == idx))))
+    results.append(
+        prove(
+            "I8d: move rejects edge moves (top at 0, bottom at last, up at 0, down at last) and accepts non-edge moves",
+            s8d,
+            z3.Or(z3.And(edge, z3.Not(rejected)), z3.And(non_edge, rejected)),
+        )
+    )
     return results
 
 
@@ -593,7 +683,8 @@ def check_i8(mutate: str | None = None) -> list[tuple[bool, str]]:
 def check_i9(mutate: str | None = None) -> list[tuple[bool, str]]:
     results: list[tuple[bool, str]] = []
     N = 6
-    # I9a: ProfileIndex exact-min + glob-min equivalence with linear scan for arbitrary limit 0..N
+    # I9a: ProfileIndex exact-min + full glob scan equivalence with linear scan for arbitrary limit 0..N.
+    # Bucket dispatch is not modeled here; test/properties.test.ts P21 is the differential bucket test.
     is_glob = [z3.Bool(f"g_{i}") for i in range(N)]
     matches_full = [z3.Bool(f"mf_{i}") for i in range(N)]
     matches_bare = [z3.Bool(f"mb_{i}") for i in range(N)]
@@ -641,7 +732,13 @@ def check_i9(mutate: str | None = None) -> list[tuple[bool, str]]:
         best = z3.If(z3.And(i < best, is_glob[i], matches(i)), z3.IntVal(i), best)
     best = z3.If(best < limit, best, z3.IntVal(N))
 
-    results.append(prove("I9a: ProfileIndex (min-exact + bounded glob scan) === linear findProfile", s9a, best != linear_idx))
+    results.append(
+        prove(
+            "I9a: ProfileIndex min-exact + full glob scan === linear findProfile (bucket dispatch covered by P21)",
+            s9a,
+            best != linear_idx,
+        )
+    )
 
     # I9b: RegistryIndex providersById equivalence with linear entry scans
     M = 6
@@ -714,123 +811,252 @@ def check_i9(mutate: str | None = None) -> list[tuple[bool, str]]:
     leaf_check = constructed_path == prop_str if mutate == "drop_leaf_check" else leaf_part == prop_str
     results.append(prove("I9c: SchemaAnalysis.leaves === mentionsProp(paths, prop)", s9c, leaf_check != mentions_spec))
 
-    # I9d: Glob prefix bucketing (globsByProvider / globsByChar) completeness
-    prov_pat = z3.String("prov_pat")
-    rest_pat = z3.String("rest_pat")
-    tail = z3.String("tail")
-    pat_prefix = z3.Concat(prov_pat, z3.StringVal("/"), rest_pat)
-    target = z3.Concat(pat_prefix, tail)
-    slash_idx = z3.IndexOf(target, z3.StringVal("/"), 0)
-    if mutate == "drop_provider_slash_check":
-        # Broken lookup that stops at a mismatched index when rest_pat has another '/'
-        slash_idx = z3.Length(prov_pat) + 1 + z3.IndexOf(rest_pat, z3.StringVal("/"), 0)
+    # I9d: Concrete glob bucket implications. General bucket dispatch is covered by
+    # test/properties.test.ts P21; these prove representative regex matches imply the
+    # provider/char bucket key computed by findProfile's lookup.
+    any_str = z3.Star(z3.AllChar(z3.ReSort(z3.StringSort())))
+    glob_target = z3.String("glob_target")
+    slash_idx = z3.IndexOf(glob_target, z3.StringVal("/"), 0)
     s9d = z3.Solver()
-    s9d.add(
-        z3.Length(prov_pat) >= 1,
-        z3.Length(prov_pat) <= 5,
-        z3.Not(z3.Contains(prov_pat, z3.StringVal("/"))),
-        z3.Length(rest_pat) <= 4,
-        z3.Length(tail) <= 6,
-    )
-    first_char_ok = z3.SubString(target, 0, 1) == z3.SubString(pat_prefix, 0, 1)
-    prov_bucket_ok = z3.And(slash_idx > 0, z3.SubString(target, 0, slash_idx) == prov_pat)
     results.append(
         prove(
-            "I9d: ProfileIndex glob bucketing (globsByProvider & globsByChar) never misses a matching target",
+            "I9d: provider-bucketed glob openai/gpt-* matches only targets whose provider slice is openai",
             s9d,
-            z3.Not(z3.And(first_char_ok, prov_bucket_ok)),
+            z3.And(
+                z3.InRe(glob_target, z3.Concat(z3.Re("openai/gpt-"), any_str)),
+                z3.Or(slash_idx <= 0, z3.SubString(glob_target, 0, slash_idx) != z3.StringVal("openai")),
+            ),
+        )
+    )
+    if mutate == "drop_provider_slash_check":
+        broken_slice = z3.SubString(glob_target, 0, z3.IntVal(len("together") + 1 + "meta-llama/".index("/")))
+        provider_ok = broken_slice == z3.StringVal("together")
+    else:
+        provider_ok = z3.And(slash_idx > 0, z3.SubString(glob_target, 0, slash_idx) == z3.StringVal("together"))
+    results.append(
+        prove(
+            "I9d: provider-bucketed glob together/meta-llama/* (slash inside rest) matches only targets in provider bucket together",
+            s9d,
+            z3.And(
+                z3.InRe(glob_target, z3.Concat(z3.Re("together/meta-llama/"), any_str)),
+                z3.Not(provider_ok),
+            ),
+        )
+    )
+    results.append(
+        prove(
+            "I9d: char-bucketed glob gpt-* matches only targets whose first char is g",
+            s9d,
+            z3.And(
+                z3.InRe(glob_target, z3.Concat(z3.Re("gpt-"), any_str)),
+                z3.SubString(glob_target, 0, 1) != z3.StringVal("g"),
+            ),
+        )
+    )
+    results.append(
+        prove(
+            "I9d: char-bucketed glob open*/gpt-* (star before slash) matches only targets whose first char is o",
+            s9d,
+            z3.And(
+                z3.InRe(glob_target, z3.Concat(z3.Re("open"), any_str, z3.Re("/gpt-"), any_str)),
+                z3.SubString(glob_target, 0, 1) != z3.StringVal("o"),
+            ),
         )
     )
     return results
 
 
-def run_live_counterexamples() -> list[tuple[bool, str]]:
+def run_live_checks() -> list[tuple[bool, str]]:
     root_posix = ROOT.as_posix()
-    script = f"""
-import {{ selectAdapter, normalizeSelector }} from "{root_posix}/adapters.ts";
-import {{ handleBeforeSubagentSpawn, handleToolCall }} from "{root_posix}/hooks.ts";
-import {{ bareSelectorUnique, parseSelector }} from "{root_posix}/resolver.ts";
-import {{ commandHandler }} from "{root_posix}/commands.ts";
-import {{ createSessionState }} from "{root_posix}/session.ts";
-import {{ mkdtempSync, rmSync, writeFileSync }} from "node:fs";
-import {{ tmpdir }} from "node:os";
+    script = r"""
+import { selectAdapter, normalizeSelector } from "__ROOT__/adapters.ts";
+import type { SelectorDialect } from "__ROOT__/adapters.ts";
+import { handleBeforeSubagentSpawn, handleToolCall } from "__ROOT__/hooks.ts";
+import { bareSelectorUnique, createRegistrySnapshot, selectorKind } from "__ROOT__/resolver.ts";
+import { commandHandler } from "__ROOT__/commands.ts";
+import { createSessionState } from "__ROOT__/session.ts";
+import { writeConfig } from "__ROOT__/config.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
-const dir = mkdtempSync(path.join(tmpdir(), "pms-ce-"));
-try {{
-  // C1: model-less tool claimed by fallbackProps
-  const modelLess = {{ name: "subagent", parameters: {{ type: "object", properties: {{ agent: {{ type: "string" }}, task: {{ type: "string" }}, calls: {{ type: "array" }} }} }} }};
-  const c1 = selectAdapter("subagent", {{ calls: [{{ agent: "scout" }}] }}, [modelLess]);
-  console.log(JSON.stringify({{ id: "C1", hit: c1.kind === "match" && c1.adapter.id === "mjakl" }}));
+const dir = mkdtempSync(path.join(tmpdir(), "pms-live-"));
+const cfgPath = path.join(dir, "cfg.json");
+const prev = process.env.PI_MODEL_SYNC_CONFIG;
+process.env.PI_MODEL_SYNC_CONFIG = cfgPath;
+const results: Array<{ id: string; hit: boolean }> = [];
+const record = (id: string, hit: boolean) => results.push({ id, hit });
 
-  // C2: explicit @alias or glob pattern bypassed by isExplicitPerCallModel
-  const cfgPath = path.join(dir, "cfg.json");
-  writeFileSync(cfgPath, JSON.stringify({{ profiles: [{{ main: "openai/gpt-6", subagents: "openai/mini" }}] }}));
-  const prev = process.env.PI_MODEL_SYNC_CONFIG;
-  process.env.PI_MODEL_SYNC_CONFIG = cfgPath;
-  const ctx = {{ cwd: dir, models: {{ current: () => ({{ provider: "openai", id: "gpt-6" }}), resolve: () => true }} }};
-  const c2 = handleBeforeSubagentSpawn({{ agent: "explore", invocationKind: "task", modelRole: undefined, patterns: ["@fast"] }}, ctx, createSessionState());
-  console.log(JSON.stringify({{ id: "C2", hit: c2 !== undefined && c2.model[0] === "openai/mini" }}));
+type ProfileLite = { main: string; subagents: string };
 
-  // C3, C4, C5: doctor shadow checks
-  const docRun = async (profiles) => {{
-    writeFileSync(cfgPath, JSON.stringify({{ profiles }}));
-    const notes = [];
-    await commandHandler("doctor", {{ ...ctx, ui: {{ notify: (m, l) => notes.push({{ m, l }}) }} }}, {{ state: createSessionState() }});
-    return notes[0]?.m ?? "";
-  }};
-  const m3 = await docRun([{{ main: "openai/gpt-probe", subagents: "openai/mini" }}, {{ main: "openai/gpt-*", subagents: "openai/other" }}]);
-  console.log(JSON.stringify({{ id: "C3", hit: m3.includes("may be shadowed") }}));
-  const m4 = await docRun([{{ main: "openai/gpt-6", subagents: "openai/mini" }}, {{ main: "openai/gpt-6:high", subagents: "openai/other" }}]);
-  console.log(JSON.stringify({{ id: "C4", hit: m4.includes("is shadowed by") }}));
-  const m5 = await docRun([{{ main: "openai/*-4", subagents: "openai/mini" }}, {{ main: "openai/gpt-*", subagents: "openai/other" }}]);
-  console.log(JSON.stringify({{ id: "C5", hit: !m5.includes("shadowed") }}));
+try {
+  // C1: registered model-less tool schema is not claimed via fallbackProps.
+  const modelLess = {
+    name: "subagent",
+    parameters: {
+      type: "object",
+      properties: { agent: { type: "string" }, task: { type: "string" }, calls: { type: "array" } },
+    },
+  };
+  const c1 = selectAdapter("subagent", { calls: [{ agent: "scout" }] }, [modelLess]);
+  record("C1", c1.kind === "none");
 
-  // C6: normalizeSelector vs parseSelector
-  const nicoDialect = {{ thinking: "suffix", allowAlias: false, allowGlob: false, allowBareId: true }};
-  const fieldDialect = {{ thinking: "field", thinkingField: "thinking", allowAlias: false, allowGlob: false, allowBareId: true }};
-  console.log(JSON.stringify({{
-    id: "C6",
-    hit: parseSelector("provider/:high") === undefined && normalizeSelector("provider/:high", fieldDialect)?.base === "provider/" && parseSelector("/leading") === undefined && normalizeSelector("/leading", nicoDialect)?.base === "/leading",
-  }}));
-
-  // C7: mixed-case registry provider disagreement
-  const c7Runtime = bareSelectorUnique(
-    {{ cwd: dir, models: {{ current: () => undefined, resolve: () => true, list: () => [{{ provider: "OpenAI", id: "gpt-x" }}, {{ provider: "Anthropic", id: "gpt-x" }}] }} }},
-    "gpt-x",
-    {{ entries: null, resolved: new Map() }},
-    {{ provider: "OpenAI", id: "gpt-6" }},
-  );
-  writeFileSync(cfgPath, JSON.stringify({{ profiles: [{{ main: "OpenAI/gpt-6", subagents: "gpt-x" }}] }}));
-  const nicoTool = {{ name: "subagent", parameters: {{ type: "object", properties: {{ agent: {{}}, task: {{}}, workflow: {{}}, action: {{}}, options: {{}}, model: {{}} }} }} }};
-  const docNotes = [];
-  await commandHandler("doctor", {{
+  const baseCtx = {
     cwd: dir,
-    models: {{ current: () => ({{ provider: "google", id: "other" }}), resolve: () => true, list: () => [{{ provider: "OpenAI", id: "gpt-x" }}, {{ provider: "Anthropic", id: "gpt-x" }}] }},
-    ui: {{ notify: (m) => docNotes.push(m) }},
-  }}, {{ state: createSessionState(), pi: {{ getAllTools: () => [nicoTool] }} }});
-  console.log(JSON.stringify({{ id: "C7", hit: c7Runtime === true && docNotes[0]?.includes("is not accepted by any installed plugin") }}));
+    models: {
+      current: () => ({ provider: "openai", id: "gpt-6" }),
+      resolve: () => true,
+      list: () => [],
+    },
+  };
 
-  // C8: cyclic nicobailon chain causes RangeError in exported selectAdapter
-  const cyc = {{ parallel: [] }};
+  // C2: explicit @alias and glob per-call patterns leave the spawn untouched.
+  writeConfig(cfgPath, { profiles: [{ main: "openai/gpt-6", subagents: "openai/mini" }] });
+  const spawnWith = (patterns: string[]) => {
+    const state = createSessionState();
+    const out = handleBeforeSubagentSpawn(
+      { agent: "explore", invocationKind: "task", modelRole: undefined, patterns },
+      baseCtx,
+      state,
+    );
+    return { out, outcome: state.routeLog[0]?.outcome };
+  };
+  const aliasSpawn = spawnWith(["@fast"]);
+  const globSpawn = spawnWith(["anthropic/claude-*"]);
+  record(
+    "C2",
+    aliasSpawn.out === undefined &&
+      aliasSpawn.outcome === "skipped: explicit per-call model" &&
+      globSpawn.out === undefined &&
+      globSpawn.outcome === "skipped: explicit per-call model",
+  );
+
+  const doctor = async (
+    profiles: ProfileLite[],
+    extra: { tools?: unknown[]; modelsList?: unknown[]; current?: unknown } = {},
+  ): Promise<string> => {
+    writeConfig(cfgPath, { profiles });
+    const notes: Array<{ m: string; l?: string }> = [];
+    const ctx = {
+      cwd: dir,
+      models: {
+        current: () => extra.current ?? { provider: "openai", id: "gpt-6" },
+        resolve: () => true,
+        list: () => extra.modelsList ?? [],
+      },
+      ui: { notify: (m: string, l?: string) => notes.push({ m, l }) },
+    };
+    await commandHandler("doctor", ctx, {
+      state: createSessionState(),
+      ...(extra.tools ? { pi: { getAllTools: () => extra.tools } } : {}),
+    });
+    return notes.map((n) => n.m).join("\n");
+  };
+
+  // C3: doctor warns about literal/glob overlap (may be shadowed), not false full shadow.
+  const m3 = await doctor([
+    { main: "openai/gpt-probe", subagents: "openai/mini" },
+    { main: "openai/gpt-*", subagents: "openai/other" },
+  ]);
+  record("C3", m3.includes("may be shadowed"));
+
+  // C4: doctor does not report shadow for distinct literal :level mains.
+  const m4 = await doctor([
+    { main: "openai/gpt-6", subagents: "openai/mini" },
+    { main: "openai/gpt-6:high", subagents: "openai/other" },
+  ]);
+  record("C4", !m4.includes("shadowed") && m4.includes("No issues found"));
+
+  // C5: doctor warns about overlapping globs (may be shadowed).
+  const m5 = await doctor([
+    { main: "openai/*-4", subagents: "openai/mini" },
+    { main: "openai/gpt-*", subagents: "openai/other" },
+  ]);
+  record("C5", m5.includes("may be shadowed"));
+
+  // C6: normalizeSelector rejects malformed slashes in both suffix and field dialects.
+  const nicoDialect: SelectorDialect = { thinking: "suffix", allowAlias: false, allowGlob: false, allowBareId: true };
+  const fieldDialect: SelectorDialect = { thinking: "field", thinkingField: "thinking", allowAlias: false, allowGlob: false, allowBareId: true };
+  const c6 =
+    normalizeSelector("/leading", nicoDialect) === undefined &&
+    normalizeSelector("provider/", nicoDialect) === undefined &&
+    normalizeSelector("provider/:high", fieldDialect) === undefined &&
+    normalizeSelector("provider/:high", nicoDialect) === undefined &&
+    normalizeSelector("/leading:high", fieldDialect) === undefined;
+  record("C6", c6);
+
+  // C7: mixed-case OpenAI provider agrees across bareSelectorUnique and doctor, and
+  // linear/indexed hasEntry paths agree (allowIndex true/false).
+  const modelsList = [
+    { provider: "OpenAI", id: "gpt-x" },
+    { provider: "Anthropic", id: "gpt-x" },
+  ];
+  const c7Ctx = {
+    cwd: dir,
+    models: { current: () => undefined, resolve: () => true, list: () => modelsList },
+  };
+  const ref = { provider: "OpenAI", id: "gpt-6" };
+  const c7RuntimeIndexed = bareSelectorUnique(c7Ctx, "gpt-x", createRegistrySnapshot(true), ref);
+  const c7RuntimeLinear = bareSelectorUnique(c7Ctx, "gpt-x", createRegistrySnapshot(false), ref);
+  const regCtx = { cwd: dir, modelRegistry: { getAvailable: () => modelsList } };
+  const c7KindLinear = selectorKind(regCtx, "OpenAI/gpt-x", createRegistrySnapshot(false));
+  const c7KindIndexed = selectorKind(regCtx, "OpenAI/gpt-x", createRegistrySnapshot(true));
+  const nicoTool = {
+    name: "subagent",
+    parameters: {
+      type: "object",
+      properties: { agent: {}, task: {}, workflow: {}, action: {}, options: {}, model: {} },
+    },
+  };
+  const m7 = await doctor([{ main: "OpenAI/gpt-6", subagents: "gpt-x" }], {
+    tools: [nicoTool],
+    modelsList,
+    current: { provider: "google", id: "other" },
+  });
+  record(
+    "C7",
+    c7RuntimeIndexed === true &&
+      c7RuntimeLinear === true &&
+      c7KindLinear === "provider-id" &&
+      c7KindIndexed === "provider-id" &&
+      !m7.includes("not accepted by any installed plugin") &&
+      m7.includes("No issues found"),
+  );
+
+  // C8: cyclic nicobailon chain does not throw in selectAdapter or handleToolCall.
+  const cyc: { parallel: unknown[] } = { parallel: [] };
   cyc.parallel.push(cyc);
-  let threw = false;
-  try {{ selectAdapter("subagent", {{ chain: [cyc] }}); }} catch {{ threw = true; }}
+  let selectThrew = false;
+  let selectKind = "";
+  try {
+    selectKind = selectAdapter("subagent", { chain: [cyc] }).kind;
+  } catch {
+    selectThrew = true;
+  }
   let hookThrew = false;
-  try {{ handleToolCall({{ toolName: "subagent", input: {{ chain: [cyc] }} }}, ctx, createSessionState()); }} catch {{ hookThrew = true; }}
-  console.log(JSON.stringify({{ id: "C8", hit: threw && !hookThrew }}));
+  try {
+    handleToolCall({ toolName: "subagent", input: { chain: [cyc] } }, baseCtx, createSessionState());
+  } catch {
+    hookThrew = true;
+  }
+  record("C8", !selectThrew && !hookThrew && selectKind === "none");
 
-  // C9: whitespace-only non-empty subcommand ("\\t") notifies at info instead of warning
-  const subNotes = [];
-  await commandHandler('"\\t"', {{ ...ctx, ui: {{ notify: (m, l) => subNotes.push({{ m, l }}) }} }}, {{ state: createSessionState() }});
-  console.log(JSON.stringify({{ id: "C9", hit: subNotes[0]?.l === "info" }}));
-
+  // C9: quoted whitespace-only subcommand warns.
+  const subNotes: Array<{ m: string; l?: string }> = [];
+  const subCtx = { ...baseCtx, ui: { notify: (m: string, l?: string) => subNotes.push({ m, l }) } };
+  await commandHandler('"\t"', subCtx, { state: createSessionState() });
+  const subNotesSpace: Array<{ m: string; l?: string }> = [];
+  const subCtxSpace = { ...baseCtx, ui: { notify: (m: string, l?: string) => subNotesSpace.push({ m, l }) } };
+  await commandHandler('" "', subCtxSpace, { state: createSessionState() });
+  record("C9", subNotes[0]?.l === "warning" && subNotesSpace[0]?.l === "warning");
+} finally {
   if (prev === undefined) delete process.env.PI_MODEL_SYNC_CONFIG;
   else process.env.PI_MODEL_SYNC_CONFIG = prev;
-}} finally {{
-  rmSync(dir, {{ recursive: true, force: true }});
-}}
-"""
+  rmSync(dir, { recursive: true, force: true });
+}
+
+for (const rec of results) console.log(JSON.stringify(rec));
+""".replace("__ROOT__", root_posix)
     with tempfile.NamedTemporaryFile("w", suffix=".ts", delete=False) as tf:
         tf.write(script)
         tmp_path = Path(tf.name)
@@ -839,12 +1065,14 @@ try {{
     finally:
         tmp_path.unlink(missing_ok=True)
 
-    out: list[tuple[bool, str]] = []
+    seen: dict[str, bool] = {}
     for line in proc.stdout.strip().splitlines():
         rec = json.loads(line)
-        cid = rec["id"]
-        hit = bool(rec["hit"])
-        out.append((hit, f"LIVE CODE CONFIRMED {cid}: {hit}"))
+        seen[rec["id"]] = bool(rec["hit"])
+    out: list[tuple[bool, str]] = []
+    for cid in [f"C{i}" for i in range(1, 10)]:
+        hit = seen.get(cid, False)
+        out.append((hit, f"LIVE CHECK {cid}: {'true' if hit else 'false'}"))
     return out
 
 
@@ -856,12 +1084,16 @@ def run_self_test() -> bool:
         ("I2/allow_unselected_route", lambda: check_i2("allow_unselected_route")),
         ("I2c/fallback_dangling_sess", lambda: check_i2("fallback_dangling_sess")),
         ("I3a/drop_forb", lambda: check_i3("drop_forb")),
+        ("I3b/allow_modelless_fallback", lambda: check_i3("allow_modelless_fallback")),
         ("I4a/check_only_first", lambda: check_i4("check_only_first")),
         ("I6a/skip_bare_check", lambda: check_i6("skip_bare_check")),
+        ("I6b/allow_malformed_slash", lambda: check_i6("allow_malformed_slash")),
         ("I7/no_dash_quote", lambda: check_i7("no_dash_quote")),
+        ("I7/space_only_quote", lambda: check_i7("space_only_quote")),
         ("I8a/no_collapse_set_star", lambda: check_i8("no_collapse_set_star")),
         ("I8b/allow_remove_active", lambda: check_i8("allow_remove_active")),
         ("I8c/rename_drops_active", lambda: check_i8("rename_drops_active")),
+        ("I8c/allow_duplicate_rename", lambda: check_i8("allow_duplicate_rename")),
         ("I8d/allow_noop_move", lambda: check_i8("allow_noop_move")),
         ("I9a/last_exact_wins", lambda: check_i9("last_exact_wins")),
         ("I9b/ignore_empty_prov_guard", lambda: check_i9("ignore_empty_prov_guard")),
@@ -880,8 +1112,8 @@ def run_self_test() -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify pi-model-sync invariants with Z3")
-    parser.add_argument("--self-test", action="store_true", help="Verify every proof catches a broken variant")
-    parser.add_argument("--no-live", action="store_true", help="Skip live Bun execution of counterexamples")
+    parser.add_argument("--self-test", action="store_true", help="Verify each registered mutation is caught")
+    parser.add_argument("--no-live", action="store_true", help="Skip live Bun fixed-behavior checks")
     args = parser.parse_args()
 
     if args.self_test:
@@ -899,7 +1131,7 @@ def main() -> int:
     all_checks.extend(check_i8())
     all_checks.extend(check_i9())
     if not args.no_live:
-        all_checks.extend(run_live_counterexamples())
+        all_checks.extend(run_live_checks())
 
     failed = 0
     for ok, msg in all_checks:
