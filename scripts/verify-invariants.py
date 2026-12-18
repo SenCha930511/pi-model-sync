@@ -872,7 +872,7 @@ def run_live_checks() -> list[tuple[bool, str]]:
 import { selectAdapter, normalizeSelector } from "__ROOT__/adapters.ts";
 import type { SelectorDialect } from "__ROOT__/adapters.ts";
 import { handleBeforeSubagentSpawn, handleToolCall } from "__ROOT__/hooks.ts";
-import { bareSelectorUnique, createRegistrySnapshot, selectorKind } from "__ROOT__/resolver.ts";
+import { bareSelectorUnique, createRegistrySnapshot, piSelectorResolvable, selectorKind } from "__ROOT__/resolver.ts";
 import { commandHandler } from "__ROOT__/commands.ts";
 import { createSessionState } from "__ROOT__/session.ts";
 import { writeConfig } from "__ROOT__/config.ts";
@@ -890,7 +890,7 @@ const record = (id: string, hit: boolean) => results.push({ id, hit });
 type ProfileLite = { main: string; subagents: string };
 
 try {
-  // C1: registered model-less tool schema is not claimed via fallbackProps.
+  // C1: registered model-less tool schema is not claimed via fallbackProps, even beside a model-bearing schema.
   const modelLess = {
     name: "subagent",
     parameters: {
@@ -898,8 +898,16 @@ try {
       properties: { agent: { type: "string" }, task: { type: "string" }, calls: { type: "array" } },
     },
   };
+  const modelBearing = {
+    name: "subagent",
+    parameters: {
+      type: "object",
+      properties: { calls: { type: "array" }, model: { type: "string" } },
+    },
+  };
   const c1 = selectAdapter("subagent", { calls: [{ agent: "scout" }] }, [modelLess]);
-  record("C1", c1.kind === "none");
+  const c1Mixed = selectAdapter("subagent", { calls: [{ agent: "scout" }] }, [modelBearing, modelLess]);
+  record("C1", c1.kind === "none" && c1Mixed.kind === "none");
 
   const baseCtx = {
     cwd: dir,
@@ -1001,6 +1009,11 @@ try {
   const regCtx = { cwd: dir, modelRegistry: { getAvailable: () => modelsList } };
   const c7KindLinear = selectorKind(regCtx, "OpenAI/gpt-x", createRegistrySnapshot(false));
   const c7KindIndexed = selectorKind(regCtx, "OpenAI/gpt-x", createRegistrySnapshot(true));
+  const findReg = {
+    getAvailable: () => modelsList,
+    find: (provider: string, id: string) => modelsList.find((entry) => entry.provider === provider && entry.id === id),
+  };
+  const c7Find = piSelectorResolvable("openai/gpt-x", findReg, createRegistrySnapshot(false));
   const nicoTool = {
     name: "subagent",
     parameters: {
@@ -1019,6 +1032,7 @@ try {
       c7RuntimeLinear === true &&
       c7KindLinear === "provider-id" &&
       c7KindIndexed === "provider-id" &&
+      c7Find === true &&
       !m7.includes("not accepted by any installed plugin") &&
       m7.includes("No issues found"),
   );
