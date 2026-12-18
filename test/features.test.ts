@@ -365,7 +365,7 @@ describe("doctor and init", () => {
     expect(doctor[0]?.message).toContain("[project]");
   });
 
-  test("doctor matches profile shadows with runtime literal and glob rules", async () => {
+  test("doctor matches profile shadows with raw literal and glob rules", async () => {
     const host = createHostHarness();
     const levelCwd = makeTempDir();
     writeGlobal(levelCwd, {
@@ -399,6 +399,22 @@ describe("doctor and init", () => {
     const overlap = await host.runCommand("doctor", modelCtx(overlapCwd));
     expect(overlap[0]?.message).toContain(
       'profile "openai/gpt-*" may be shadowed by earlier profile "openai/gpt-probe"',
+    );
+
+    const bareCwd = makeTempDir();
+    writeGlobal(bareCwd, {
+      profiles: [
+        { main: "openai/gpt-6", subagents: "openai/mini" },
+        { main: "gpt-6", subagents: "openai/other" },
+        { main: "gpt-*", subagents: "openai/third" },
+      ],
+    });
+    const bare = await host.runCommand("doctor", modelCtx(bareCwd));
+    expect(bare[0]?.message).toContain(
+      'profile "gpt-6" may be shadowed by earlier profile "openai/gpt-6"',
+    );
+    expect(bare[0]?.message).toContain(
+      'profile "gpt-*" may be shadowed by earlier profile "openai/gpt-6"',
     );
   });
 
