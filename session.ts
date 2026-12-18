@@ -1,7 +1,7 @@
 import type { SubagentAdapter } from "./adapters";
 import type { SessionSelection } from "./config";
 import { availableModelIds, formatModelRef, toModelRef } from "./resolver";
-import type { ExtensionContextLike, NotifyLevel } from "./resolver";
+import type { ExtensionContextLike, NotifyLevel, RegistrySnapshot } from "./resolver";
 
 export const ROUTE_LOG_LIMIT = 50;
 
@@ -96,9 +96,14 @@ export function warnAdapterConflictOnce(
   );
 }
 
-export function refreshSessionCache(ctx: ExtensionContextLike, state: SessionState, selected?: unknown): void {
+export function refreshSessionCache(
+  ctx: ExtensionContextLike,
+  state: SessionState,
+  selected?: unknown,
+  snapshot?: RegistrySnapshot,
+): void {
   state.cwd = ctx.cwd;
-  const ids = availableModelIds(ctx);
+  const ids = availableModelIds(ctx, snapshot);
   const selectedRef = toModelRef(selected);
   if (selectedRef) {
     const full = formatModelRef(selectedRef);
