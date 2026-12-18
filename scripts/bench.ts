@@ -550,22 +550,25 @@ try {
   } else {
     const baselineApi = await loadApi(compareDir);
     console.log(`Interleaved A/B benchmark (${runs} runs/side, A=${compareDir}, B=${process.cwd()}, us/op):`);
-    console.log("Scenario                                 |  Base Med (Min..Max)      |   New Med (Min..Max)      | Speedup | Err | Status");
-    console.log("-----------------------------------------+---------------------------+---------------------------+---------+-----+-------");
+    console.log("Scenario                                 |  Base Med (Min..Max)         |   New Med (Min..Max)         | Speedup | Err | Status");
+    console.log("-----------------------------------------+------------------------------+------------------------------+---------+-----+-------");
     for (const scenario of scenarios) {
+      await scenario.run(baselineApi);
+      await scenario.run(currentApi);
       const baseTimes: number[] = [];
       const newTimes: number[] = [];
       let baseDigest = "";
       let newDigest = "";
       let errors = 0;
       for (let r = 0; r < runs; r += 1) {
-        const a = await scenario.run(baselineApi);
+        const a = r % 2 === 0 ? await scenario.run(baselineApi) : undefined;
         const b = await scenario.run(currentApi);
-        baseTimes.push(a.usPerOp);
+        const a2 = a ?? (await scenario.run(baselineApi));
+        baseTimes.push(a2.usPerOp);
         newTimes.push(b.usPerOp);
-        baseDigest = a.digest;
+        baseDigest = a2.digest;
         newDigest = b.digest;
-        errors += a.errors + b.errors;
+        errors += a2.errors + b.errors;
       }
       const bMed = median(baseTimes);
       const nMed = median(newTimes);
@@ -579,8 +582,9 @@ try {
       const clear = Math.abs(bMed - nMed) > Math.max(spreadA, spreadB) * 0.5;
       const mismatch = baseDigest !== newDigest ? "MISMATCH" : "";
       const status = mismatch || (errors > 0 ? "ERR" : speedup >= 1.05 && clear ? "faster" : speedup <= 0.95 && clear ? "SLOWER" : "noise");
+      const fmt = (n: number) => (n < 1 ? n.toFixed(3) : n.toFixed(2));
       const fmtRange = (med: number, mn: number, mx: number) =>
-        `${med.toFixed(2).padStart(7)} (${mn.toFixed(2)}..${mx.toFixed(2)})`.padEnd(25);
+        `${fmt(med).padStart(7)} (${fmt(mn)}..${fmt(mx)})`.padEnd(28);
       console.log(
         `${scenario.name.padEnd(40)} | ${fmtRange(bMed, bMin, bMax)} | ${fmtRange(nMed, nMin, nMax)} | ${speedup.toFixed(2).padStart(6)}x | ${String(errors).padStart(3)} | ${status}`,
       );
