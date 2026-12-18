@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.4 — 2026-12-18
+
+- Limit nicobailon `parallel` slot recursion to `chain[]` and skip cyclic chain steps instead of throwing.
+- Require every matching tool schema to be empty or declare `model` before call-shape fallback; a registered model-less schema now blocks fallback and is never claimed.
+- Treat `@alias` and glob spawn patterns as explicit per-call models, and reject malformed slash selectors (`/leading`, `provider/`, `provider/:level`).
+- Compare registry providers case-insensitively, retry provider/id entries after a `registry.find` miss, and keep one-shot upstream lookups linear.
+- Expand `doctor` shadow detection to partial glob overlaps and provider-qualified versus bare-id overlaps; keep paused session presets visible on valid and corrupt layers.
+- Deduplicate `add` completion labels and warn on whitespace-only top-level subcommands.
+- Refactor the shipped modules and add cached profile indexing, registry snapshot indexing, adapter schema pre-indexing, completion model memoization, and status-bar update gating.
+- Add seeded property tests, a Z3 invariant verifier with live checks and self-test mutations, an interleaved benchmark harness, and updated contributor documentation.
+
 ## 0.6.3 — 2026-12-09
 
 - Fail closed when a config layer cannot be inspected or read, keep read failures out of the layer cache, and report the read error in `list`/`show` instead of treating the layer as missing.
