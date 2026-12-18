@@ -5,7 +5,7 @@ description: Verify pi-model-sync implicit invariants and optimization equivalen
 
 # Verify pi-model-sync invariants
 
-This skill runs `scripts/verify-invariants.py`, which proves the extension's implicit safety and optimization invariants in Z3 5.4.1 and runs fixed-behavior checks against the live TypeScript modules in Bun. Every Z3 proof must print `PROVEN (UNSAT)` and every live check must print `LIVE CHECK Cx: true`. A failing live check is a regression, not an expected counterexample.
+This skill runs `scripts/verify-invariants.py`, which checks hand-written bounded Z3 5.4.1 models of the extension's implicit safety and optimization invariants and runs fixed-behavior checks against the live TypeScript modules in Bun. The Z3 models are not extracted from source; `--self-test` mutates the Python models, not the TypeScript implementation. Every Z3 proof must print `PROVEN (UNSAT)` and every live check must print `LIVE CHECK Cx: true`. A failing live check is a regression, not an expected counterexample.
 
 ## Run the checks
 
@@ -27,7 +27,7 @@ Run `--self-test` after editing the verifier to confirm each registered mutation
 | `I2b` | A named document with missing, empty, or dangling `activePreset` (and no valid session override) fails closed with a warning. | Same projection model. |
 | `I2c` | A dangling session override never falls back to the on-disk active preset. | Same projection model. |
 | `I3a` | All 6 adapter schema fingerprints are pairwise disjoint on shared `toolNames`. | All boolean valuations of required property paths and forbidden leaf names across `ADAPTERS`. |
-| `I3b` | A registered tool schema with properties but no `model` leaf is never claimed through `fallbackProps`. | `analyses_present`, `schema_has_properties`, `schema_has_model = top.model || nested.model || calls.model`, `fallback_eligible = !analyses_present || !schema_has_properties || schema_has_model`, zero installed adapters, `calls` input, mjakl fallback collection. |
+| `I3b` | A registered tool schema with properties but no `model` leaf is never claimed through `fallbackProps`. | Single-analysis model: `analyses_present`, `schema_has_properties`, `schema_has_model = top.model || nested.model || calls.model`, `fallback_eligible = !analyses_present || !schema_has_properties || schema_has_model`, zero installed adapters, `calls` input, mjakl fallback collection. Multiple same-named schemas are covered by `test/adapters.test.ts` and live C1. |
 | `I4a` | Explicit per-call decision (invocationKind set, modelRole absent, at least one non-blank pattern) holds iff no reference pattern matches the current model. | Up to 2 pattern slots over `{ABSENT, REF_MATCH, REF_MISMATCH, ALIAS, GLOB}`; `@alias` and glob patterns never match a reference. |
 | `I4b` | A non-empty `@alias` or glob per-call pattern is treated as explicit. | Same model; `p0` is `ALIAS` or `GLOB`, `p1` is `ABSENT`. |
 | `I5a` | `openai/gpt-4` matches both `openai/*-4` and `openai/gpt-*`. | Z3 regex theory; concrete patterns. |
@@ -46,7 +46,7 @@ Run `--self-test` after editing the verifier to confirm each registered mutation
 | `I9c` | `SchemaAnalysis.leaves.has(prop)` equals `mentionsProp(paths, prop)`. | Dot-joined paths with `prop` length <= 4 and `prefix` length <= 6. |
 | `I9d` | Regex matches of representative globs imply the bucket key used by `findProfile` lookup. | Concrete provider-bucketed globs (`openai/gpt-*`, `together/meta-llama/*`) and char-bucketed globs (`gpt-*`, `open*/gpt-*`); general bucket dispatch is covered by `test/properties.test.ts` P21. |
 
-Doctor reports overlapping globs, not only fully shadowed ones. `profileMainsOverlap` matches equal literals or glob overlap case-insensitively; `checkProfiles` and `shadowWarning` say `is shadowed by` only for equal literals and `may be shadowed by` otherwise. Literal `:level` mains are compared raw, not parsed.
+Doctor reports overlapping globs, not only fully shadowed ones. `profileMainsOverlap` matches equal literals, glob overlap, and provider-qualified versus bare-id suffix overlaps case-insensitively; `checkProfiles` and `shadowWarning` say `is shadowed by` only for equal literals and `may be shadowed by` otherwise. Literal `:level` mains are compared raw, not parsed.
 
 ## Fixed regressions C1-C9
 
@@ -54,13 +54,13 @@ These behaviors are now fixed. Each is asserted by live fixed-behavior checks in
 
 | ID | Fixed behavior | Verification |
 |---|---|---|
-| `C1` | A registered model-less tool schema is not claimed via `fallbackProps`. | Z3 `I3b`; `LIVE CHECK C1`. |
+| `C1` | A registered model-less tool schema is not claimed via `fallbackProps`, even beside a model-bearing schema. | Z3 `I3b`; `LIVE CHECK C1`. |
 | `C2` | Explicit `@alias` or glob per-call patterns leave the spawn untouched. | Z3 `I4a`/`I4b`; `LIVE CHECK C2`. |
 | `C3` | `doctor` warns about overlap for `openai/gpt-probe` before `openai/gpt-*` (`may be shadowed by`). | Z3 `I5b`; `LIVE CHECK C3`. |
 | `C4` | `doctor` does not report shadow for `openai/gpt-6:high` after `openai/gpt-6`. | Z3 `I5c`; `LIVE CHECK C4`. |
 | `C5` | `doctor` warns about overlap for `openai/*-4` before `openai/gpt-*`. | Z3 `I5a`; `LIVE CHECK C5`. |
 | `C6` | `normalizeSelector` rejects malformed slashes (`/leading`, `provider/`, `provider/:high`) in suffix and field dialects. | Z3 `I6b`; `LIVE CHECK C6`. |
-| `C7` | Mixed-case `OpenAI` registry provider yields `bareSelectorUnique` true, `doctor` does not report plugin rejection, and linear/indexed `hasEntry` agree. | `LIVE CHECK C7`; `I9b` map equivalence. |
+| `C7` | Mixed-case `OpenAI` registry provider yields `bareSelectorUnique` true, `doctor` does not report plugin rejection, and linear/indexed `hasEntry` plus find-miss entry fallback agree. | `LIVE CHECK C7`; `I9b` map equivalence. |
 | `C8` | A cyclic nicobailon `chain` does not throw in `selectAdapter` or `handleToolCall`. | `LIVE CHECK C8`; `collectArraySlots` cycle `seen` guard. |
 | `C9` | A quoted whitespace-only top-level subcommand warns. | `LIVE CHECK C9`; `handleCommand` trims the top-level subcommand. |
 
@@ -75,7 +75,7 @@ These behaviors are now fixed. Each is asserted by live fixed-behavior checks in
   - `commands.ts`: `handleCommand`, `cmdSet`, `cmdRemove`, `cmdMove`, `cmdPresetRemove`, `cmdPresetRename`, `checkProfiles`, `cmdDoctor`, `shadowWarning`
   - `completions.ts`: `quoteArg`
 - **Differential bucket test:** `test/properties.test.ts` P21 covers `ProfileIndex` bucket dispatch (`globsByProvider`, `globsByChar`, `starGlobs`) against linear `findProfile`.
-- **Last verified sync commit:** `51dac1204a` (updated at the end of a change only after confirming the Z3 model and live checks match the code).
+- **Last verified sync commit:** `7c76b8badc` (updated at the end of a change only after confirming the Z3 model and live checks match the code).
 
 When a check fails after a change:
 1. Inspect whether the code intentionally changed semantics or introduced a regression.
