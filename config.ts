@@ -220,6 +220,57 @@ function globToRegExp(pattern: string): RegExp {
   return re;
 }
 
+function globsOverlap(left: string, right: string): boolean {
+  const width = right.length + 1;
+  const seen = new Set<number>();
+  const stack: Array<[number, number]> = [[0, 0]];
+  while (stack.length > 0) {
+    const [i, j] = stack.pop()!;
+    const key = i * width + j;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (i === left.length && j === right.length) return true;
+    if (i < left.length && left[i] === "*") stack.push([i + 1, j]);
+    if (j < right.length && right[j] === "*") stack.push([i, j + 1]);
+    if (i === left.length || j === right.length) continue;
+    const a = left[i]!;
+    const b = right[j]!;
+    if (a === "*" && b !== "*") stack.push([i, j + 1]);
+    else if (b === "*" && a !== "*") stack.push([i + 1, j]);
+    else if (a === b && a !== "*") stack.push([i + 1, j + 1]);
+  }
+  return false;
+}
+
+export interface ProfileMainPattern {
+  lower: string;
+  star: number;
+  prefix: string;
+}
+
+export function profileMainPattern(main: string): ProfileMainPattern {
+  const lower = main.toLowerCase();
+  const star = lower.indexOf("*");
+  return { lower, star, prefix: star < 0 ? lower : lower.slice(0, star) };
+}
+
+export function profileMainsOverlap(
+  left: string | ProfileMainPattern,
+  right: string | ProfileMainPattern,
+): boolean {
+  const a = typeof left === "string" ? profileMainPattern(left) : left;
+  const b = typeof right === "string" ? profileMainPattern(right) : right;
+  if (a.star < 0 && b.star < 0) return a.lower === b.lower;
+  if (a.star >= 0 && b.star >= 0) {
+    if (a.prefix && b.prefix && !a.prefix.startsWith(b.prefix) && !b.prefix.startsWith(a.prefix)) return false;
+    return globsOverlap(a.lower, b.lower);
+  }
+  const glob = a.star >= 0 ? a : b;
+  const literal = a.star >= 0 ? b : a;
+  if (glob.prefix && !literal.lower.startsWith(glob.prefix)) return false;
+  return globToRegExp(glob.lower).test(literal.lower);
+}
+
 interface IndexedGlob {
   index: number;
   prefix: string;
@@ -337,7 +388,7 @@ export function summarizeSubagents(subagents: Profile["subagents"]): string {
   return Object.entries(subagents).map(([a, s]) => `${a}=${s}`).join(", ");
 }
 
-// Null-prototype map keeps `"__proto__"` as an own property instead of mutating Object.prototype.
+// Null-prototype map keeps `"__proto__"` as an own property instead of changing the map's prototype.
 export function cloneSubagentMap(source: SubagentMap): SubagentMap {
   return Object.assign(Object.create(null) as SubagentMap, source);
 }

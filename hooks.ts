@@ -1,5 +1,5 @@
 import { ADAPTER_TOOL_NAMES, applyModelSpec, normalizeSelector, selectAdapter } from "./adapters";
-import type { ModelSpec } from "./adapters";
+import type { AdapterSelection, ModelSpec, SubagentAdapter } from "./adapters";
 import { findProfile, pickSubagentSelector, readConfig } from "./config";
 import type { CurrentModelRef } from "./config";
 import {
@@ -41,11 +41,13 @@ function extractPatterns(raw: unknown): string[] {
 // none of the supplied patterns match the spawning session's current model.
 function isExplicitPerCallModel(event: SubagentSpawnEvent, modelRef: CurrentModelRef): boolean {
   if (event.invocationKind === undefined || event.modelRole !== undefined) return false;
-  const refs = extractPatterns(event.patterns).flatMap((p) => {
+  const patterns = extractPatterns(event.patterns).filter((p) => p.trim() !== "");
+  if (patterns.length === 0) return false;
+  const refs = patterns.flatMap((p) => {
     const parsed = parseSelector(p);
     return parsed ? selectorRefs(parsed) : [];
   });
-  return refs.length > 0 && !refs.some((ref) => sameModelRef(ref, modelRef));
+  return !refs.some((ref) => sameModelRef(ref, modelRef));
 }
 
 export function handleBeforeSubagentSpawn(
@@ -85,7 +87,7 @@ type SlotCheck = { ok: true; spec: ModelSpec } | { ok: false; tail: string; outc
 function validateSlot(
   ctx: ExtensionContextLike,
   selector: string,
-  adapter: { id: string; label: string; dialect: Parameters<typeof normalizeSelector>[1] },
+  adapter: SubagentAdapter,
   modelRef: CurrentModelRef,
   snapshotRef: { current: RegistrySnapshot | undefined },
 ): SlotCheck {
@@ -125,7 +127,7 @@ function validateSlot(
 function routeToolSlots(
   ctx: ExtensionContextLike,
   state: SessionState,
-  selection: Extract<ReturnType<typeof selectAdapter>, { kind: "match" }>,
+  selection: Extract<AdapterSelection, { kind: "match" }>,
 ): void {
   const modelRef = currentModelRef(ctx);
   if (!modelRef) return;
