@@ -11,6 +11,8 @@ import {
   isValidPresetName,
   pickSubagentSelector,
   presetNames,
+  profileMainPattern,
+  profileMainsOverlap,
   projectActiveProfiles,
   readLayer,
   resolveActiveLayer,
@@ -96,7 +98,8 @@ async function handleCommand(argsString: string, ctx: ExtensionContextLike, host
   if (invalid !== undefined) return notify(ctx, `Unknown option "${invalid}".\n${USAGE}`, "warning");
   const hasFlag = (name: string): boolean => tokens.some((t) => !t.quoted && t.value === name);
   const useProject = hasFlag("--project");
-  const [sub, ...rest] = tokens.filter((t) => t.quoted || !allowed.has(t.value)).map((t) => t.value);
+  const [rawSub, ...rest] = tokens.filter((t) => t.quoted || !allowed.has(t.value)).map((t) => t.value);
+  const sub = rawSub?.trim();
   if (hasFlag("--help") || hasFlag("-h")) return notify(ctx, sub === "preset" ? PRESET_USAGE : USAGE);
   const target = useProject ? getProjectConfigPath(ctx.cwd) : getGlobalConfigPath(ctx.cwd);
   const snapshot = createRegistrySnapshot();
@@ -237,22 +240,9 @@ function findProfileIndexByMain(profiles: Profile[], main: string): number {
 }
 
 function shadowWarning(profiles: Profile[], main: string): string {
-  const parsed = parseSelector(main);
-  if (!parsed || parsed.kind !== "reference") return "";
-  const firstRef = selectorRefs(parsed)[0];
-  if (!firstRef) return "";
-  const refs: CurrentModelRef[] = [firstRef];
-  if (parsed.provider === undefined) {
-    for (const p of profiles) {
-      const earlier = parseSelector(p.main);
-      if (earlier?.kind === "reference" && earlier.provider !== undefined) refs.push({ provider: earlier.provider, id: parsed.base });
-    }
-  }
-  for (const ref of refs) {
-    const shadow = findProfile({ profiles }, ref);
-    if (shadow) return `\nNote: profile "${shadow.main}" appears earlier and may match this model first.`;
-  }
-  return "";
+  const target = profileMainPattern(main);
+  const shadow = profiles.find((profile) => profileMainsOverlap(profile.main, target));
+  return shadow ? `\nNote: profile "${shadow.main}" appears earlier and may match this model first.` : "";
 }
 
 function cmdAdd(ctx: ExtensionContextLike, target: string, host: CommandHost, main: string, model: string): void {
@@ -517,7 +507,7 @@ function appendLayerSummary(lines: string[], view: LayerView, header: string, st
   lines.push(`Active preset: ${formatActivePreset(view.config, view.effective)}`);
   if (view.effective.warning) lines.push(view.effective.warning);
   for (const warning of view.warnings) lines.push(`Config warning: ${warning}`);
-  if (state.presetOverride !== undefined && !state.paused) lines.push(`Session preset: ${state.presetOverride} (not saved)`);
+  if (state.presetOverride !== undefined) lines.push(`Session preset: ${state.presetOverride} (not saved)`);
   return true;
 }
 
@@ -755,22 +745,23 @@ function checkProfiles(
     }
     return ok;
   };
+  const patterns = profiles.map((profile) => profileMainPattern(profile.main));
   for (let index = 0; index < profiles.length; index += 1) {
     const profile = profiles[index]!;
-    const parsed = parseSelector(profile.main);
-    const isGlob = parsed?.kind === "glob";
-    let probeRef: CurrentModelRef | undefined;
-    if (parsed?.kind === "reference") probeRef = selectorRefs(parsed)[0];
-    else if (isGlob) {
-      const probe = parseSelector(profile.main.replace(/\*+/g, "probe"));
-      if (probe?.kind === "reference") probeRef = selectorRefs(probe)[0];
-    }
-    if (probeRef) {
-      const earlier = findProfile({ profiles }, probeRef, index);
-      if (earlier) {
-        issues.add(`Preset "${preset}" profile "${profile.main}" ${isGlob ? "may be shadowed by" : "is shadowed by"} earlier profile "${earlier.main}".`);
+    let earlier: Profile | undefined;
+    for (let earlierIndex = 0; earlierIndex < index; earlierIndex += 1) {
+      if (profileMainsOverlap(patterns[earlierIndex]!, patterns[index]!)) {
+        earlier = profiles[earlierIndex]!;
+        break;
       }
     }
+    if (earlier) {
+      const exact = !profile.main.includes("*") && earlier.main.toLowerCase() === profile.main.toLowerCase();
+      issues.add(
+        `Preset "${preset}" profile "${profile.main}" ${exact ? "is shadowed by" : "may be shadowed by"} earlier profile "${earlier.main}".`,
+      );
+    }
+    const parsed = parseSelector(profile.main);
     const profileRef = profileProviderRef(parsed);
     const refs: CurrentModelRef[] = profileRef ? [profileRef] : [{ provider: "", id: "" }];
     if (

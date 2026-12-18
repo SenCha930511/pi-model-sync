@@ -9,7 +9,7 @@ import {
   resolveActiveLayer,
   summarizeSubagents,
 } from "./config";
-import type { EffectiveConfig } from "./config";
+import type { EffectiveConfig, SessionSelection } from "./config";
 import { parseSelector, selectorRefs } from "./resolver";
 import { sessionSelection, tokenizeArgs } from "./session";
 import type { IndexedModel, SessionState } from "./session";
@@ -170,10 +170,7 @@ interface EffectiveLayerInfo {
   allPresets: string[];
 }
 
-function readEffective(
-  path: string,
-  selection?: ReturnType<typeof sessionSelection>,
-): EffectiveLayerInfo | null {
+function readEffective(path: string, selection?: SessionSelection): EffectiveLayerInfo | null {
   const layer = readLayer(path);
   if (!layer.exists || layer.error) return null;
   return {
@@ -337,8 +334,12 @@ export function modelSyncArgumentCompletions(argumentPrefix: string, state: Sess
       if (rest.length > 0) return modelItems(current, commandTokens, ctx, state);
       const a = profileItems(sub, rest, current, ctx, state) ?? [];
       const b = modelItems(current, commandTokens, ctx, state, true) ?? [];
-      const seen = new Set(a.map((i) => i.label));
-      const merged = [...a, ...b.filter((i) => !seen.has(i.label))];
+      const seen = new Set<string>();
+      const merged = [...a, ...b].filter((item) => {
+        if (seen.has(item.label)) return false;
+        seen.add(item.label);
+        return true;
+      });
       return merged.length > 0 ? merged : null;
     }
     if (sub === "set") {

@@ -20,7 +20,7 @@ export default function modelSync(pi: ExtensionAPI): void {
     }
   } catch {}
 
-  // Upstream pi lacks before_subagent_spawn and model_select; best-effort registration.
+  // Upstream pi has no before_subagent_spawn; omp has no model_select. Best-effort registration.
   try {
     pi.on("before_subagent_spawn", (event: unknown, ctx: unknown) =>
       handleBeforeSubagentSpawn(event as SubagentSpawnEvent, ctx as ExtensionContextLike, state),

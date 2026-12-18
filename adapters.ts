@@ -57,16 +57,30 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function collectArraySlots(value: unknown, slots: CallSlot[], fallbackAgent?: string, requireTask = false): void {
+interface SlotCollectOptions {
+  fallbackAgent?: string;
+  requireTask?: boolean;
+  recurseParallel?: boolean;
+}
+
+function collectArraySlots(
+  value: unknown,
+  slots: CallSlot[],
+  options: SlotCollectOptions = {},
+  seen: Set<object> = new Set(),
+): void {
   if (!Array.isArray(value)) return;
   for (const item of value) {
     if (!isRecord(item)) continue;
-    if (Array.isArray(item.parallel)) {
-      collectArraySlots(item.parallel, slots, fallbackAgent, requireTask);
+    if (options.recurseParallel && Array.isArray(item.parallel)) {
+      if (seen.has(item)) continue;
+      seen.add(item);
+      collectArraySlots(item.parallel, slots, options, seen);
+      seen.delete(item);
       continue;
     }
-    const agentName = nonBlank(item.agent) ?? fallbackAgent;
-    if (!agentName || (requireTask && !nonBlank(item.task)) || nonBlank(item.model)) continue;
+    const agentName = nonBlank(item.agent) ?? options.fallbackAgent;
+    if (!agentName || (options.requireTask && !nonBlank(item.task)) || nonBlank(item.model)) continue;
     slots.push({ record: item, agentName });
   }
 }
@@ -78,8 +92,8 @@ function collectNicobailon(input: Record<string, unknown>): CallSlot[] {
   const slots: CallSlot[] = [];
   const agentName = nonBlank(input.agent);
   if (agentName) slots.push({ record: input, agentName });
-  collectArraySlots(input.tasks, slots, undefined, true);
-  collectArraySlots(input.chain, slots);
+  collectArraySlots(input.tasks, slots, { requireTask: true });
+  collectArraySlots(input.chain, slots, { recurseParallel: true });
   return slots;
 }
 
@@ -99,7 +113,7 @@ function collectEdxeth(input: Record<string, unknown>): CallSlot[] {
   if (nonBlank(input.model)) return [];
   if (Array.isArray(input.children) && input.children.length > 0) {
     const slots: CallSlot[] = [];
-    collectArraySlots(input.children, slots, "*");
+    collectArraySlots(input.children, slots, { fallbackAgent: "*" });
     return slots;
   }
   if (!nonBlank(input.task) || !nonBlank(input.title)) return [];
@@ -303,7 +317,9 @@ export function selectAdapter(
       }
     }
   }
-  if (!pool) {
+  const schemaAllowsFallback =
+    !analyses || analyses.some((analysis) => analysis.paths.size === 0 || analysis.leaves.has("model"));
+  if (!pool && schemaAllowsFallback) {
     for (const adapter of candidates) {
       if (adapter.fallbackProps.some((p) => Object.hasOwn(input, p))) {
         if (!pool) pool = [adapter];
@@ -325,6 +341,11 @@ export function selectAdapter(
   return firstMatch ? { kind: "match", adapter: firstMatch.adapter, slots: firstMatch.slots } : { kind: "none" };
 }
 
+function malformedSlash(base: string): boolean {
+  const slash = base.indexOf("/");
+  return slash === 0 || (slash > 0 && slash === base.length - 1);
+}
+
 export function normalizeSelector(selector: string, dialect: SelectorDialect): ModelSpec | undefined {
   let base = selector.trim();
   if (!base) return undefined;
@@ -333,9 +354,15 @@ export function normalizeSelector(selector: string, dialect: SelectorDialect): M
   const colon = base.lastIndexOf(":");
   const suffix = colon > 0 ? base.slice(colon + 1) : "";
   let thinking: string | undefined;
-  if (suffix && THINKING_LEVELS.has(suffix) && dialect.thinking !== "suffix") {
-    base = base.slice(0, colon);
-    if (dialect.thinking === "field") thinking = suffix;
+  if (suffix && THINKING_LEVELS.has(suffix)) {
+    const stripped = base.slice(0, colon);
+    if (malformedSlash(stripped)) return undefined;
+    if (dialect.thinking !== "suffix") {
+      base = stripped;
+      if (dialect.thinking === "field") thinking = suffix;
+    }
+  } else if (malformedSlash(base)) {
+    return undefined;
   }
   if (!dialect.allowBareId && !base.includes("/")) return undefined;
   return thinking === undefined ? { base } : { base, thinking };

@@ -53,6 +53,7 @@ export interface RegistrySnapshot {
   entries: unknown[] | null;
   resolved: Map<string, boolean>;
   providersById?: Map<string, string | Set<string>>;
+  allowIndex: boolean;
 }
 
 export type SelectorKind = "alias" | "glob" | "provider-id" | "bare" | "unknown";
@@ -140,8 +141,8 @@ export function selectorRefs(parsed: ParsedSelector): CurrentModelRef[] {
   return [{ provider: "", id: parsed.base }];
 }
 
-export function createRegistrySnapshot(): RegistrySnapshot {
-  return { entries: null, resolved: new Map() };
+export function createRegistrySnapshot(allowIndex = true): RegistrySnapshot {
+  return { entries: null, resolved: new Map(), allowIndex };
 }
 
 function entryAvailable(registry: ModelRegistryFacade, entry: unknown): boolean {
@@ -172,11 +173,15 @@ export function registryEntries(registry: ModelRegistryFacade, snapshot: Registr
   return snapshot.entries;
 }
 
+function sameProvider(left: string, right: string): boolean {
+  return left === right || left.toLowerCase() === right.toLowerCase();
+}
+
 function addIndexedModel(index: Map<string, string | Set<string>>, id: string, provider: string): void {
   const cur = index.get(id);
   if (cur === undefined) index.set(id, provider);
   else if (typeof cur === "string") {
-    if (cur !== provider) index.set(id, new Set([cur, provider]));
+    if (!sameProvider(cur, provider)) index.set(id, new Set([cur, provider]));
   } else cur.add(provider);
 }
 
@@ -187,11 +192,11 @@ function registryIndex(entries: unknown[], snapshot: RegistrySnapshot): Map<stri
     const id = modelId(entry);
     if (id) addIndexedModel(index, id, modelProvider(entry));
   }
-  snapshot.providersById = index;
+  if (snapshot.allowIndex) snapshot.providersById = index;
   return index;
 }
 
-function hasEntry(
+function hasEntryIndexed(
   entries: unknown[],
   snapshot: RegistrySnapshot,
   provider: string | undefined,
@@ -200,7 +205,34 @@ function hasEntry(
   const providers = registryIndex(entries, snapshot).get(id);
   if (providers === undefined) return false;
   if (provider === undefined) return true;
-  return typeof providers === "string" ? providers === provider : providers.has(provider);
+  if (typeof providers === "string") {
+    return providers === provider || providers.toLowerCase() === provider.toLowerCase();
+  }
+  for (const candidate of providers) {
+    if (candidate === provider || candidate.toLowerCase() === provider.toLowerCase()) return true;
+  }
+  return false;
+}
+
+function hasEntryLinear(entries: unknown[], provider: string | undefined, id: string): boolean {
+  for (const entry of entries) {
+    if (modelId(entry) !== id) continue;
+    if (provider === undefined) return true;
+    const entryProvider = modelProvider(entry);
+    if (entryProvider === provider || entryProvider.toLowerCase() === provider.toLowerCase()) return true;
+  }
+  return false;
+}
+
+function hasEntry(
+  entries: unknown[],
+  snapshot: RegistrySnapshot,
+  provider: string | undefined,
+  id: string,
+): boolean {
+  return snapshot.allowIndex || snapshot.providersById
+    ? hasEntryIndexed(entries, snapshot, provider, id)
+    : hasEntryLinear(entries, provider, id);
 }
 
 export function piSelectorResolvable(selector: string, registry: ModelRegistryFacade, snapshot: RegistrySnapshot): boolean {
@@ -235,7 +267,9 @@ export function selectorResolvable(ctx: ExtensionContextLike, selector: string, 
       return false;
     }
   }
-  return ctx.modelRegistry ? piSelectorResolvable(selector, ctx.modelRegistry, snapshot ?? createRegistrySnapshot()) : undefined;
+  return ctx.modelRegistry
+    ? piSelectorResolvable(selector, ctx.modelRegistry, snapshot ?? createRegistrySnapshot(false))
+    : undefined;
 }
 
 function contextEntries(ctx: ExtensionContextLike, snapshot: RegistrySnapshot): unknown[] | undefined {
@@ -253,14 +287,12 @@ function contextEntries(ctx: ExtensionContextLike, snapshot: RegistrySnapshot): 
   return ctx.modelRegistry ? registryEntries(ctx.modelRegistry, snapshot) : undefined;
 }
 
-export function availableModelIds(
-  ctx: ExtensionContextLike,
-  snapshot: RegistrySnapshot = createRegistrySnapshot(),
-): string[] {
-  const entries = contextEntries(ctx, snapshot);
+export function availableModelIds(ctx: ExtensionContextLike, snapshot?: RegistrySnapshot): string[] {
+  const snap = snapshot ?? createRegistrySnapshot(false);
+  const entries = contextEntries(ctx, snap);
   if (!entries) return [];
   const ids = new Set<string>();
-  const index = snapshot.providersById ? undefined : new Map<string, string | Set<string>>();
+  const index = snapshot && snap.allowIndex && !snap.providersById ? new Map<string, string | Set<string>>() : undefined;
   for (const entry of entries) {
     const id = modelId(entry);
     if (!id) continue;
@@ -269,24 +301,21 @@ export function availableModelIds(
     ids.add(id);
     if (index) addIndexedModel(index, id, provider);
   }
-  if (index) snapshot.providersById = index;
+  if (index && snapshot) snapshot.providersById = index;
   return [...ids];
 }
 
-export function selectorKind(
-  ctx: ExtensionContextLike,
-  selector: string,
-  snapshot: RegistrySnapshot = createRegistrySnapshot(),
-): SelectorKind {
+export function selectorKind(ctx: ExtensionContextLike, selector: string, snapshot?: RegistrySnapshot): SelectorKind {
+  const snap = snapshot ?? createRegistrySnapshot(false);
   const parsed = parseSelector(selector);
   if (!parsed) return "unknown";
   if (parsed.kind === "alias" || parsed.kind === "glob") return parsed.kind;
-  const entries = contextEntries(ctx, snapshot);
+  const entries = contextEntries(ctx, snap);
   if (entries) {
-    if (parsed.provider !== undefined && parsed.id !== "" && hasEntry(entries, snapshot, parsed.provider, parsed.id)) {
+    if (parsed.provider !== undefined && parsed.id !== "" && hasEntry(entries, snap, parsed.provider, parsed.id)) {
       return "provider-id";
     }
-    return hasEntry(entries, snapshot, undefined, parsed.base) ? "bare" : "unknown";
+    return hasEntry(entries, snap, undefined, parsed.base) ? "bare" : "unknown";
   }
   // Without enumeration, a slash cannot be confirmed as provider/id vs a slash-containing bare id.
   return parsed.provider === undefined ? "bare" : "unknown";
@@ -305,14 +334,25 @@ export function bareSelectorUnique(
   const index = registryIndex(entries, snapshot);
   if (parsed.provider !== undefined && parsed.id !== "") {
     const known = index.get(parsed.id);
-    if (known !== undefined && (typeof known === "string" ? known === parsed.provider : known.has(parsed.provider))) {
-      return undefined;
+    if (known !== undefined) {
+      if (typeof known === "string") {
+        if (known === parsed.provider || known.toLowerCase() === parsed.provider.toLowerCase()) return undefined;
+      } else {
+        for (const candidate of known) {
+          if (candidate === parsed.provider || candidate.toLowerCase() === parsed.provider.toLowerCase()) return undefined;
+        }
+      }
     }
   }
   const providers = index.get(parsed.base);
   if (providers === undefined) return undefined;
   if (typeof providers === "string") return true;
-  return Boolean(modelRef?.provider && providers.has(modelRef.provider));
+  const currentProvider = modelRef?.provider;
+  if (!currentProvider) return false;
+  for (const candidate of providers) {
+    if (candidate === currentProvider || candidate.toLowerCase() === currentProvider.toLowerCase()) return true;
+  }
+  return false;
 }
 
 export function readToolInfos(pi: ToolHost | undefined): readonly ToolInfoLike[] | undefined {
