@@ -309,7 +309,7 @@ describe("property tests for historical bug fixes", () => {
     }
   });
 
-  test("P6 (c5258d3, 9638cbb): invalid configs fail closed, unknown keys warn & drop on rewrite, >64 files stay coherent", () => {
+  test("P6 (c5258d3, 9638cbb): invalid configs fail closed and unknown keys warn & drop on rewrite", () => {
     const dir = makeTempDir("p6-");
     let seq = 0;
     forall(
@@ -419,7 +419,16 @@ describe("property tests for historical bug fixes", () => {
     writeConfig(getGlobalConfigPath(cwd), {
       profiles: [{ main: "openai/gpt-6", subagents: { explore: "openai/mini" } }],
     });
-    const patternPool = ["openai/gpt-6", "gpt-6", "anthropic/gpt-6", "openai/other", "anthropic/claude-4"];
+    const patternPool = [
+      "openai/gpt-6",
+      "gpt-6",
+      "anthropic/gpt-6",
+      "openai/other",
+      "anthropic/claude-4",
+      "@fast",
+      "openai/*",
+      "anthropic/claude-*",
+    ];
     const ctx = {
       cwd,
       models: { current: () => ({ provider: "openai", id: "gpt-6" }), resolve: () => true },
@@ -523,7 +532,7 @@ describe("property tests for historical bug fixes", () => {
         const ctx = { cwd, models: { current: () => ({ provider: "openai", id: "gpt-6" }), resolve: () => true } };
         await host.runCommand("add openai/gpt-6 openai/mini", ctx);
         const cmdMap: Record<typeof slot, string> = {
-          sub: '""',
+          sub: blank,
           show1: `show ${blank}`,
           show2: `show openai/gpt-6 ${blank}`,
           add1: `add ${blank} openai/other`,

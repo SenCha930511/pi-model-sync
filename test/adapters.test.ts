@@ -286,9 +286,43 @@ describe("adapter selection", () => {
     expect(adapterIdFor("subagent", { agent: "scout", task: "x" })).toBeUndefined();
   });
 
-  test("schema drift falls back to the call shape", () => {
-    const drifted = toolInfo("subagent", ["somethingElse"]);
+  test("schema drift falls back to the call shape only when the schema declares a model field", () => {
+    const drifted = toolInfo("subagent", ["somethingElse", "model"]);
     expect(adapterIdFor("subagent", { calls: [{ agent: "scout" }] }, [drifted])).toBe("mjakl");
+    const modelLess = toolInfo("subagent", ["agent", "task", "calls"]);
+    expect(adapterIdFor("subagent", { calls: [{ agent: "scout" }] }, [modelLess])).toBeUndefined();
+  });
+
+  test("parallel recursion is limited to nicobailon chain steps", () => {
+    const mjakl = selectAdapter("subagent", { calls: [{ agent: "scout", parallel: [] }] }, [mjaklTool]);
+    expect(mjakl.kind).toBe("match");
+    if (mjakl.kind === "match") expect(mjakl.slots.map((slot) => slot.agentName)).toEqual(["scout"]);
+
+    const nicoTasks = selectAdapter(
+      "subagent",
+      { tasks: [{ agent: "scout", task: "a", parallel: [{ agent: "nested", task: "b" }] }] },
+      [nicobailonTool],
+    );
+    expect(nicoTasks.kind).toBe("match");
+    if (nicoTasks.kind === "match") expect(nicoTasks.slots.map((slot) => slot.agentName)).toEqual(["scout"]);
+
+    const nicoChain = selectAdapter(
+      "subagent",
+      { chain: [{ parallel: [{ agent: "nested", task: "b" }] }] },
+      [nicobailonTool],
+    );
+    expect(nicoChain.kind).toBe("match");
+    if (nicoChain.kind === "match") expect(nicoChain.slots.map((slot) => slot.agentName)).toEqual(["nested"]);
+
+    const edxeth = selectAdapter("subagent", { children: [{ agent: "a", parallel: [] }] }, [edxethTool]);
+    expect(edxeth.kind).toBe("match");
+    if (edxeth.kind === "match") expect(edxeth.slots.map((slot) => slot.agentName)).toEqual(["a"]);
+  });
+
+  test("cyclic chain steps do not throw", () => {
+    const cyclic: Record<string, unknown> = { parallel: [] };
+    (cyclic.parallel as unknown[]).push(cyclic);
+    expect(() => selectAdapter("subagent", { chain: [cyclic] }, [nicobailonTool])).not.toThrow();
   });
 
   test("an ambiguous fallback shape is skipped instead of guessed", () => {
@@ -458,6 +492,14 @@ describe("selector dialects", () => {
       base: "anthropic/claude-haiku-4",
       thinking: "high",
     });
+  });
+
+  test("rejects malformed slash selectors rejected by parseSelector", () => {
+    expect(normalizeSelector("provider/:high", dialect("tintinweb"))).toBeUndefined();
+    expect(normalizeSelector("provider/:high", dialect("nicobailon"))).toBeUndefined();
+    expect(normalizeSelector("provider/", dialect("nicobailon"))).toBeUndefined();
+    expect(normalizeSelector("/leading", dialect("nicobailon"))).toBeUndefined();
+    expect(normalizeSelector("/leading", dialect("tintinweb"))).toBeUndefined();
   });
 
   test("an unknown suffix stays part of the id", () => {

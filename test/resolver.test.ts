@@ -107,6 +107,14 @@ describe("upstream registry resolution", () => {
     expect(piSelectorResolvable("openai/gpt-6", unconfigured, createRegistrySnapshot())).toBe(false);
   });
 
+  test("provider comparisons are case-insensitive for registry lookups", () => {
+    const entries = [model("OpenAI", "gpt-x"), model("Anthropic", "gpt-x")];
+    const ctx = upstream(entries, { provider: "OpenAI", id: "gpt-6" });
+    expect(bareSelectorUnique(ctx, "gpt-x", createRegistrySnapshot(), { provider: "openai", id: "gpt-6" })).toBe(true);
+    expect(selectorKind(ctx, "openai/gpt-x")).toBe("provider-id");
+    expect(piSelectorResolvable("openai/gpt-x", registry(entries), createRegistrySnapshot())).toBe(true);
+  });
+
   test("falls back to a bare id that itself contains a slash", () => {
     const snapshot = createRegistrySnapshot();
     const reg = registry([model("together", "meta-llama/Llama-3.3-70B-Instruct")]);
