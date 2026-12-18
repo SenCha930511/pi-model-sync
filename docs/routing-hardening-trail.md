@@ -22,7 +22,7 @@ Run date: 2026-11-17. Branch: `feat/routing-hardening`.
 | Bare ids with `/` | Classification uses omp `ctx.models.list()` or the upstream registry; exact-only plugins reject a slash-containing bare id. | `test/resolver.test.ts`; `test/features.test.ts` "rejects a slash-containing bare id for an exact-only plugin" |
 | `show` | `show` strips `:level` for matching and reports the installed plugin dialects that accept each selector. | `test/commands.test.ts` "show strips :level, reports plugin dialect compatibility, and handles misses" |
 | `tool_call` write | The handler mutates `event.input` in place and returns `undefined`. The double write and the upstream unknown `input` field are gone. | `test/features.test.ts` "tool_call mutates in place and records the routed decision"; `scripts/host-contract.ts` |
-| omp per-call model | A spawn with `invocationKind`, no `modelRole`, and a non-empty pattern list with no entry matching the current model is left alone. Older hosts stay routable. | `test/features.test.ts` "leaves an explicit per-call model alone but routes a normal spawn" |
+| omp per-call model | A spawn with `invocationKind`, no `modelRole`, at least one non-blank pattern, and no reference pattern matching the current model is left alone. Older hosts stay routable. | `test/features.test.ts` "leaves an explicit per-call model alone but routes a normal spawn" |
 | Command parsing | Quotes keep a value together; unknown `--` options are rejected; `--help` never becomes a name. | `test/commands.test.ts` "keeps quoted arguments together and rejects unbalanced quotes", "rejects unknown flags instead of writing them as names" |
 | Config tolerance | Unknown root/profile keys are warnings and are dropped on the next write. `cmdSet` updates the profile main case. | `test/commands.test.ts` "updates the profile main case in set and warns before replacing agent entries"; `test/features.test.ts` doctor tests |
 | Writes | Temp names use a UUID; writes follow a symlink to its real target; cache hits refresh LRU order. | `test/posix.test.ts` "writeConfig follows a symlink instead of replacing it", `test/portable.test.ts` "writeConfig validates, invalidates cache, and clones keep sibling presets isolated" |
@@ -41,7 +41,7 @@ Run date: 2026-11-17. Branch: `feat/routing-hardening`.
 | `add` completion | The first argument merges profile mains with model ids; model matching is case-insensitive; quotes are tokenized once. | `test/features.test.ts` "add completion includes existing profile mains and case-insensitive model ids", "add completion still offers profile mains when the host lists no models" |
 | `show` completion | After a model, complete the matched profile's agent keys. | `test/features.test.ts` "show completes the agent argument from the matched profile" |
 | `show` provider | Plugin checks receive the requested model's provider. | `test/commands.test.ts` "show uses the requested model's provider for plugin checks" |
-| Doctor | Glob shadow probes, layer labels, and plugin wording; `init` reports a corrupt file. | `test/features.test.ts` "doctor labels layers and reports glob shadowing"; the init test |
+| Doctor | Overlap-based shadow detection (`profileMainsOverlap`), layer labels, and plugin wording; `init` reports a corrupt file. | `test/features.test.ts` "doctor labels layers and reports glob shadowing", "doctor matches profile shadows with runtime literal and glob rules"; the init test |
 | Route log | Paused tool calls log slot agents; no-profile and no-selector skips are recorded. | `test/features.test.ts` "route log records tool agents and every skip reason" |
 | Registry auth | The `getAll()` fallback is filtered through `hasConfiguredAuth()`. | `test/resolver.test.ts` "filters getAll-only registries through hasConfiguredAuth" |
 
@@ -52,13 +52,13 @@ Run date: 2026-11-17. Branch: `feat/routing-hardening`.
 - No `CHANGELOG.md` entry was added because `scripts/check-release-versions.mjs` requires the first `##` heading to match the package version; this branch does not bump the version.
 - omp does not expose `perCallModel` on the spawn event. An explicit per-call model identical to the current model is indistinguishable from a normal spawn, so the guard routes it.
 - An agent frontmatter model with no `modelRole` is indistinguishable from an explicit per-call model, so the guard skips routing it.
-- The doctor glob probe covers fully shadowed globs. Partial overlaps can go unreported.
+- Doctor shadow detection uses `profileMainsOverlap`: equal literals and literal/glob or glob/glob overlaps are reported, including partial overlaps such as `openai/*-4` before `openai/gpt-*`. Literal `:level` mains are compared raw.
 - Interactive TUI behavior was exercised through the host harness and the packed RPC probe, not through a live terminal session. The manual checklist in `AGENTS.md` covers the remaining visual checks.
 
 ## Second review round (fix/review-hardening)
 
 A full static review of the merged branch found gaps in the guards above. Each fix landed
-with a failing test first; the decisions extend the legend in `index.ts` as 20-23.
+with a failing test first; the decisions are recorded in the table below.
 
 | Area | Decision | Evidence |
 |---|---|---|
