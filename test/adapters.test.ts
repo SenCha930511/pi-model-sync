@@ -293,6 +293,7 @@ describe("adapter selection", () => {
     expect(adapterIdFor("subagent", { calls: [{ agent: "scout" }] }, [empty])).toBe("mjakl");
     const modelLess = toolInfo("subagent", ["agent", "task", "calls"]);
     expect(adapterIdFor("subagent", { calls: [{ agent: "scout" }] }, [modelLess])).toBeUndefined();
+    expect(adapterIdFor("subagent", { calls: [{ agent: "scout" }] }, [drifted, modelLess])).toBeUndefined();
   });
 
   test("parallel recursion is limited to nicobailon chain steps", () => {

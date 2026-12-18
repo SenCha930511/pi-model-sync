@@ -113,6 +113,10 @@ describe("upstream registry resolution", () => {
     expect(bareSelectorUnique(ctx, "gpt-x", createRegistrySnapshot(), { provider: "openai", id: "gpt-6" })).toBe(true);
     expect(selectorKind(ctx, "openai/gpt-x")).toBe("provider-id");
     expect(piSelectorResolvable("openai/gpt-x", registry(entries), createRegistrySnapshot())).toBe(true);
+    const exactFind = registry(entries, (provider, id) =>
+      entries.find((entry) => entry.provider === provider && entry.id === id),
+    );
+    expect(piSelectorResolvable("openai/gpt-x", exactFind, createRegistrySnapshot())).toBe(true);
   });
 
   test("falls back to a bare id that itself contains a slash", () => {
