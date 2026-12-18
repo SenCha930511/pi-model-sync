@@ -250,6 +250,7 @@ export function piSelectorResolvable(selector: string, registry: ModelRegistryFa
       } catch {
         result = false;
       }
+      if (!result) result = hasEntry(registryEntries(registry, snapshot), snapshot, parsed.provider, parsed.id);
     } else {
       result = hasEntry(registryEntries(registry, snapshot), snapshot, parsed.provider, parsed.id);
     }
