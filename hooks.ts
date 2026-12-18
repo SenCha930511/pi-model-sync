@@ -37,8 +37,8 @@ function extractPatterns(raw: unknown): string[] {
   return typeof raw === "string" ? [raw] : [];
 }
 
-// omp does not expose perCallModel directly: when supplied, modelRole is undefined and
-// none of the supplied patterns match the spawning session's current model.
+// omp does not expose perCallModel directly: when supplied, invocationKind is set,
+// modelRole is undefined, and no non-blank reference pattern matches the current model.
 function isExplicitPerCallModel(event: SubagentSpawnEvent, modelRef: CurrentModelRef): boolean {
   if (event.invocationKind === undefined || event.modelRole !== undefined) return false;
   const patterns = extractPatterns(event.patterns).filter((p) => p.trim() !== "");
