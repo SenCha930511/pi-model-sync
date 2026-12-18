@@ -1,7 +1,3 @@
-/**
- * Host model and selector resolution. Pure apart from host facades: no file I/O or module state.
- */
-
 import { ADAPTERS, matchesSchema, normalizeSelector, schemaProps, THINKING_LEVELS } from "./adapters";
 import type { SubagentAdapter, ToolInfoLike } from "./adapters";
 import type { CurrentModelRef } from "./config";
@@ -125,8 +121,7 @@ export function parseSelector(selector: string): ParsedSelector | undefined {
   const slash = base.indexOf("/");
   if (slash > 0) {
     const id = base.slice(slash + 1);
-    if (!id) return undefined;
-    return { raw, base, ...extra, kind: "reference", provider: base.slice(0, slash), id };
+    return id ? { raw, base, ...extra, kind: "reference", provider: base.slice(0, slash), id } : undefined;
   }
   return { raw, base, ...extra, kind: "reference", id: base };
 }
@@ -134,10 +129,7 @@ export function parseSelector(selector: string): ParsedSelector | undefined {
 export function selectorRefs(parsed: ParsedSelector): CurrentModelRef[] {
   if (parsed.kind !== "reference") return [];
   if (parsed.provider !== undefined) {
-    return [
-      { provider: parsed.provider, id: parsed.id },
-      { provider: "", id: parsed.base },
-    ];
+    return [{ provider: parsed.provider, id: parsed.id }, { provider: "", id: parsed.base }];
   }
   return [{ provider: "", id: parsed.base }];
 }
@@ -175,14 +167,10 @@ export function registryEntries(registry: ModelRegistryFacade, snapshot: Registr
 }
 
 function hasEntry(entries: unknown[], provider: string | undefined, id: string): boolean {
-  return entries.some((entry) => modelId(entry) === id && (provider === undefined || modelProvider(entry) === provider));
+  return entries.some((e) => modelId(e) === id && (provider === undefined || modelProvider(e) === provider));
 }
 
-export function piSelectorResolvable(
-  selector: string,
-  registry: ModelRegistryFacade,
-  snapshot: RegistrySnapshot,
-): boolean {
+export function piSelectorResolvable(selector: string, registry: ModelRegistryFacade, snapshot: RegistrySnapshot): boolean {
   const parsed = parseSelector(selector);
   if (!parsed || parsed.kind === "alias") return false;
   if (parsed.kind === "glob") return true;
@@ -206,11 +194,7 @@ export function piSelectorResolvable(
   return result;
 }
 
-export function selectorResolvable(
-  ctx: ExtensionContextLike,
-  selector: string,
-  snapshot?: RegistrySnapshot,
-): boolean | undefined {
+export function selectorResolvable(ctx: ExtensionContextLike, selector: string, snapshot?: RegistrySnapshot): boolean | undefined {
   if (ctx.models && typeof ctx.models.resolve === "function") {
     try {
       return Boolean(ctx.models.resolve(selector));
@@ -218,10 +202,7 @@ export function selectorResolvable(
       return false;
     }
   }
-  if (ctx.modelRegistry) {
-    return piSelectorResolvable(selector, ctx.modelRegistry, snapshot ?? createRegistrySnapshot());
-  }
-  return undefined;
+  return ctx.modelRegistry ? piSelectorResolvable(selector, ctx.modelRegistry, snapshot ?? createRegistrySnapshot()) : undefined;
 }
 
 function contextEntries(ctx: ExtensionContextLike, snapshot: RegistrySnapshot): unknown[] | undefined {
@@ -253,19 +234,13 @@ export function availableModelIds(ctx: ExtensionContextLike): string[] {
   return [...ids];
 }
 
-export function selectorKind(
-  ctx: ExtensionContextLike,
-  selector: string,
-  snapshot: RegistrySnapshot = createRegistrySnapshot(),
-): SelectorKind {
+export function selectorKind(ctx: ExtensionContextLike, selector: string, snapshot: RegistrySnapshot = createRegistrySnapshot()): SelectorKind {
   const parsed = parseSelector(selector);
   if (!parsed) return "unknown";
   if (parsed.kind === "alias" || parsed.kind === "glob") return parsed.kind;
   const entries = contextEntries(ctx, snapshot);
   if (entries) {
-    if (parsed.provider !== undefined && parsed.id !== "" && hasEntry(entries, parsed.provider, parsed.id)) {
-      return "provider-id";
-    }
+    if (parsed.provider !== undefined && parsed.id !== "" && hasEntry(entries, parsed.provider, parsed.id)) return "provider-id";
     return hasEntry(entries, undefined, parsed.base) ? "bare" : "unknown";
   }
   // Without enumeration, a slash cannot be confirmed as provider/id vs a slash-containing bare id.
@@ -282,13 +257,9 @@ export function bareSelectorUnique(
   if (!parsed || parsed.kind !== "reference") return undefined;
   const entries = contextEntries(ctx, snapshot);
   if (!entries) return undefined;
-  if (parsed.provider !== undefined && parsed.id !== "" && hasEntry(entries, parsed.provider, parsed.id)) {
-    return undefined;
-  }
+  if (parsed.provider !== undefined && parsed.id !== "" && hasEntry(entries, parsed.provider, parsed.id)) return undefined;
   const providers = new Set<string>();
-  for (const entry of entries) {
-    if (modelId(entry) === parsed.base) providers.add(modelProvider(entry));
-  }
+  for (const entry of entries) if (modelId(entry) === parsed.base) providers.add(modelProvider(entry));
   if (providers.size === 0) return undefined;
   if (modelRef?.provider && providers.has(modelRef.provider)) return true;
   return providers.size === 1;
@@ -298,8 +269,7 @@ export function readToolInfos(pi: ToolHost | undefined): readonly ToolInfoLike[]
   if (!pi || typeof pi.getAllTools !== "function") return undefined;
   try {
     const raw = pi.getAllTools();
-    if (!Array.isArray(raw)) return undefined;
-    return raw.filter((entry): entry is ToolInfoLike => entry !== null && typeof entry === "object" && !Array.isArray(entry));
+    return Array.isArray(raw) ? raw.filter((e): e is ToolInfoLike => e !== null && typeof e === "object" && !Array.isArray(e)) : undefined;
   } catch {
     return undefined;
   }
@@ -331,8 +301,8 @@ export function adapterAcceptsSelector(
   const spec = normalizeSelector(selector, adapter.dialect);
   if (!spec) return false;
   if (!adapter.dialect.allowBareId && selectorKind(ctx, spec.base, snapshot) !== "provider-id") return false;
-  if (adapter.dialect.uniqueBareId) {
-    if (bareSelectorUnique(ctx, spec.base, snapshot, modelRef ?? currentModelRef(ctx)) === false) return false;
+  if (adapter.dialect.uniqueBareId && bareSelectorUnique(ctx, spec.base, snapshot, modelRef ?? currentModelRef(ctx)) === false) {
+    return false;
   }
   return true;
 }

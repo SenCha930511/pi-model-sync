@@ -1,7 +1,3 @@
-/**
- * Subagent plugin adapters: schema detection, slot collection, and selector dialect translation.
- */
-
 export type ThinkingMode = "suffix" | "field" | "none";
 
 export interface SelectorDialect {
@@ -44,15 +40,7 @@ export type AdapterSelection =
   | { kind: "ambiguous"; adapters: readonly SubagentAdapter[] }
   | { kind: "none" };
 
-export const THINKING_LEVELS: ReadonlySet<string> = new Set([
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-]);
+export const THINKING_LEVELS: ReadonlySet<string> = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 function nonBlank(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
@@ -78,12 +66,6 @@ function collectArraySlots(value: unknown, slots: CallSlot[], fallbackAgent?: st
   }
 }
 
-function collectMjakl(input: Record<string, unknown>): CallSlot[] {
-  const slots: CallSlot[] = [];
-  collectArraySlots(input.calls, slots);
-  return slots;
-}
-
 function collectNicobailon(input: Record<string, unknown>): CallSlot[] {
   if (nonBlank(input.action) || nonBlank(input.model)) return [];
   if (isRecord(input.options) && nonBlank(input.options.model)) return [];
@@ -104,9 +86,7 @@ function collectClaudeStyle(input: Record<string, unknown>): CallSlot[] {
 }
 
 function collectHazat(input: Record<string, unknown>): CallSlot[] {
-  if (nonBlank(input.resumeSessionId) || nonBlank(input.model) || !nonBlank(input.name) || !nonBlank(input.task)) {
-    return [];
-  }
+  if (nonBlank(input.resumeSessionId) || nonBlank(input.model) || !nonBlank(input.name) || !nonBlank(input.task)) return [];
   return [{ record: input, agentName: nonBlank(input.agent) ?? "*" }];
 }
 
@@ -121,13 +101,7 @@ function collectEdxeth(input: Record<string, unknown>): CallSlot[] {
   return [{ record: input, agentName: nonBlank(input.agent) ?? "*" }];
 }
 
-const FIELD_DIALECT: SelectorDialect = {
-  thinking: "field",
-  thinkingField: "thinking",
-  allowAlias: false,
-  allowGlob: false,
-  allowBareId: true,
-};
+const FIELD_DIALECT: SelectorDialect = { thinking: "field", thinkingField: "thinking", allowAlias: false, allowGlob: false, allowBareId: true };
 
 export const ADAPTERS: readonly SubagentAdapter[] = [
   {
@@ -138,7 +112,11 @@ export const ADAPTERS: readonly SubagentAdapter[] = [
     forbiddenProps: ["subagent_type", "workflow", "name", "children", "tasks", "chain"],
     fallbackProps: ["calls"],
     dialect: { thinking: "suffix", allowAlias: true, allowGlob: true, allowBareId: true },
-    collect: collectMjakl,
+    collect: (input) => {
+      const slots: CallSlot[] = [];
+      collectArraySlots(input.calls, slots);
+      return slots;
+    },
   },
   {
     id: "nicobailon",
@@ -177,7 +155,7 @@ export const ADAPTERS: readonly SubagentAdapter[] = [
     requiredProps: ["name", "task", "interactive", "resumeSessionId", "model"],
     forbiddenProps: ["subagent_type", "calls", "children", "workflow"],
     fallbackProps: ["interactive", "resumeSessionId"],
-    // hazat appends its own `:thinking` from agent frontmatter; strip ours to avoid `model:level:level`.
+    // hazat appends `:thinking` from agent frontmatter; strip ours to avoid `model:level:level`.
     dialect: { thinking: "none", allowAlias: false, allowGlob: false, allowBareId: true },
     collect: collectHazat,
   },
@@ -193,9 +171,9 @@ export const ADAPTERS: readonly SubagentAdapter[] = [
   },
 ];
 
-export const ADAPTER_TOOL_NAMES: ReadonlySet<string> = new Set(ADAPTERS.flatMap((adapter) => adapter.toolNames));
+export const ADAPTER_TOOL_NAMES: ReadonlySet<string> = new Set(ADAPTERS.flatMap((a) => a.toolNames));
 
-// RFC 6901 JSON Pointer resolution: ~1 = /, ~0 = ~, canonical non-negative integers index arrays.
+// RFC 6901 JSON Pointer: ~1 = /, ~0 = ~, canonical non-negative integers index arrays.
 function resolveSchemaRef(ref: string, root: Record<string, unknown>): unknown {
   if (!ref.startsWith("#/")) return undefined;
   let current: unknown = root;
@@ -215,37 +193,31 @@ function resolveSchemaRef(ref: string, root: Record<string, unknown>): unknown {
   return current;
 }
 
-function collectSchemaProps(
-  schema: unknown,
-  into: Set<string>,
-  depth: number,
-  root?: Record<string, unknown>,
-  prefix = "",
-): void {
+function collectSchemaProps(schema: unknown, into: Set<string>, depth: number, root?: Record<string, unknown>, prefix = ""): void {
   if (!isRecord(schema) || depth > 8) return;
-  const document = root ?? schema;
+  const doc = root ?? schema;
   if (typeof schema.$ref === "string") {
-    const target = resolveSchemaRef(schema.$ref, document);
-    if (target) collectSchemaProps(target, into, depth + 1, document, prefix);
+    const target = resolveSchemaRef(schema.$ref, doc);
+    if (target) collectSchemaProps(target, into, depth + 1, doc, prefix);
   }
   if (isRecord(schema.properties)) {
     for (const [key, value] of Object.entries(schema.properties)) {
       const path = prefix ? `${prefix}.${key}` : key;
       into.add(path);
-      collectSchemaProps(value, into, depth + 1, document, path);
+      collectSchemaProps(value, into, depth + 1, doc, path);
     }
   }
-  if (isRecord(schema.items)) collectSchemaProps(schema.items, into, depth + 1, document, prefix);
+  if (isRecord(schema.items)) collectSchemaProps(schema.items, into, depth + 1, doc, prefix);
   else if (Array.isArray(schema.items)) {
-    for (const item of schema.items) collectSchemaProps(item, into, depth + 1, document, prefix);
+    for (const item of schema.items) collectSchemaProps(item, into, depth + 1, doc, prefix);
   }
   for (const key of ["anyOf", "oneOf", "allOf"]) {
     const branches = schema[key];
     if (Array.isArray(branches)) {
-      for (const branch of branches) collectSchemaProps(branch, into, depth + 1, document, prefix);
+      for (const branch of branches) collectSchemaProps(branch, into, depth + 1, doc, prefix);
     }
   }
-  // Unreferenced $defs/$definitions are not walked: definitions alone must not satisfy fingerprints.
+  // Unreferenced $defs/$definitions are skipped: definitions alone must not satisfy fingerprints.
 }
 
 export function schemaProps(info: ToolInfoLike): Set<string> {
@@ -254,37 +226,21 @@ export function schemaProps(info: ToolInfoLike): Set<string> {
   return props;
 }
 
-function mentionsProp(props: ReadonlySet<string>, name: string): boolean {
-  if (props.has(name)) return true;
-  for (const path of props) {
-    if (path.endsWith(`.${name}`)) return true;
-  }
-  return false;
-}
-
 export function matchesSchema(adapter: SubagentAdapter, props: ReadonlySet<string>): boolean {
-  return (
-    adapter.requiredProps.every((prop) => props.has(prop)) &&
-    !adapter.forbiddenProps.some((prop) => mentionsProp(props, prop))
-  );
+  if (!adapter.requiredProps.every((prop) => props.has(prop))) return false;
+  return !adapter.forbiddenProps.some((prop) => {
+    if (props.has(prop)) return true;
+    for (const p of props) if (p.endsWith(`.${prop}`)) return true;
+    return false;
+  });
 }
 
-export function selectAdapter(
-  toolName: string,
-  input: Record<string, unknown>,
-  tools?: readonly ToolInfoLike[],
-): AdapterSelection {
-  const candidates = ADAPTERS.filter((adapter) => adapter.toolNames.includes(toolName));
+export function selectAdapter(toolName: string, input: Record<string, unknown>, tools?: readonly ToolInfoLike[]): AdapterSelection {
+  const candidates = ADAPTERS.filter((a) => a.toolNames.includes(toolName));
   if (candidates.length === 0) return { kind: "none" };
-  const infoProps = (tools ?? []).filter((info) => info.name === toolName).map((info) => schemaProps(info));
-  const installed =
-    infoProps.length === 0
-      ? []
-      : candidates.filter((adapter) => infoProps.some((props) => matchesSchema(adapter, props)));
-  const pool =
-    installed.length > 0
-      ? installed
-      : candidates.filter((adapter) => adapter.fallbackProps.some((prop) => Object.hasOwn(input, prop)));
+  const infoProps = (tools ?? []).filter((i) => i.name === toolName).map((i) => schemaProps(i));
+  const installed = infoProps.length === 0 ? [] : candidates.filter((a) => infoProps.some((props) => matchesSchema(a, props)));
+  const pool = installed.length > 0 ? installed : candidates.filter((a) => a.fallbackProps.some((p) => Object.hasOwn(input, p)));
   const matched: Array<{ adapter: SubagentAdapter; slots: CallSlot[] }> = [];
   for (const adapter of pool) {
     const slots = adapter.collect(input);

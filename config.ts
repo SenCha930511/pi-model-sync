@@ -1,14 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  readlinkSync,
-  renameSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
 
@@ -23,60 +14,17 @@ export interface Profile {
 
 export type PresetMap = Record<string, Profile[]>;
 export type ModelSyncConfig = { profiles: Profile[] } | { activePreset?: string; presets: PresetMap };
+export interface EffectiveConfig { activePreset?: string; profiles: Profile[]; warning?: string }
+export interface CurrentModelRef { provider: string; id: string }
+export interface LayerRead { config: ModelSyncConfig; error: string | null; exists: boolean; warnings: string[] }
+export interface SessionSelection { preset?: string; paused?: boolean }
 
-export interface EffectiveConfig {
-  activePreset?: string;
-  profiles: Profile[];
-  warning?: string;
-}
-
-export interface CurrentModelRef {
-  provider: string;
-  id: string;
-}
-
-export interface LayerRead {
-  config: ModelSyncConfig;
-  error: string | null;
-  exists: boolean;
-  warnings: string[];
-}
-
-export interface SessionSelection {
-  preset?: string;
-  paused?: boolean;
-}
-
-interface FileStat {
-  mtimeMs: number;
-  ctimeMs: number;
-  size: number;
-  ino: number;
-}
-
-interface CachedLayer extends FileStat {
-  config: ModelSyncConfig;
-  error: string | null;
-  warnings: string[];
-}
+interface FileStat { mtimeMs: number; ctimeMs: number; size: number; ino: number }
+interface CachedLayer extends FileStat { config: ModelSyncConfig; error: string | null; warnings: string[] }
 
 function expandHomePath(path: string): string {
   if (path === "~") return homedir();
-  if (path.startsWith("~/") || path.startsWith("~\\")) return resolve(homedir(), path.slice(2));
-  return path;
-}
-
-let defaultGlobalPathsCache: { home: string; ompGlobal: string; piGlobal: string } | null = null;
-function defaultGlobalPaths(): { home: string; ompGlobal: string; piGlobal: string } {
-  const home = homedir();
-  if (!defaultGlobalPathsCache || defaultGlobalPathsCache.home !== home) {
-    defaultGlobalPathsCache = {
-      home,
-      ompGlobal: resolve(home, ".omp", "agent", "pi-model-sync.json"),
-      piGlobal: resolve(home, ".pi", "agent", "pi-model-sync.json"),
-    };
-  }
-  return defaultGlobalPathsCache;
+  return path.startsWith("~/") || path.startsWith("~\\") ? resolve(homedir(), path.slice(2)) : path;
 }
 
 function missingErrorCode(error: unknown): boolean {
@@ -98,23 +46,15 @@ function statFile(path: string): FileStat | undefined {
 }
 
 // Stat errors other than missing-path count as present (fail closed) so routing never falls back.
-function probeStat(path: string): { stat: FileStat | undefined; exists: boolean } {
-  try {
-    const stat = statFile(path);
-    return { stat, exists: stat !== undefined };
-  } catch {
-    return { stat: undefined, exists: true };
+function probeDualHost(ompPath: string, piPath: string): { path: string; stat: FileStat | undefined; exists: boolean } {
+  for (const candidate of [ompPath, piPath]) {
+    try {
+      const stat = statFile(candidate);
+      if (stat !== undefined) return { path: candidate, stat, exists: true };
+    } catch {
+      return { path: candidate, stat: undefined, exists: true };
+    }
   }
-}
-
-function probeDualHost(
-  ompPath: string,
-  piPath: string,
-): { path: string; stat: FileStat | undefined; exists: boolean } {
-  const omp = probeStat(ompPath);
-  if (omp.exists) return { path: ompPath, stat: omp.stat, exists: true };
-  const pi = probeStat(piPath);
-  if (pi.exists) return { path: piPath, stat: pi.stat, exists: true };
   return { path: ompPath, stat: undefined, exists: false };
 }
 
@@ -122,6 +62,7 @@ function resolveProjectLayer(cwd: string): { path: string; stat: FileStat | unde
   return probeDualHost(resolve(cwd, ".omp", "pi-model-sync.json"), resolve(cwd, ".pi", "pi-model-sync.json"));
 }
 
+let defaultGlobalPathsCache: { home: string; ompGlobal: string; piGlobal: string } | null = null;
 function resolveGlobalLayer(cwd?: string): { path: string; stat: FileStat | null | undefined } {
   const override = process.env.PI_MODEL_SYNC_CONFIG?.trim();
   if (override) {
@@ -132,8 +73,15 @@ function resolveGlobalLayer(cwd?: string): { path: string; stat: FileStat | null
   if (agentDir) {
     return { path: resolve(cwd ?? process.cwd(), expandHomePath(agentDir), "pi-model-sync.json"), stat: undefined };
   }
-  const { ompGlobal, piGlobal } = defaultGlobalPaths();
-  const probed = probeDualHost(ompGlobal, piGlobal);
+  const home = homedir();
+  if (!defaultGlobalPathsCache || defaultGlobalPathsCache.home !== home) {
+    defaultGlobalPathsCache = {
+      home,
+      ompGlobal: resolve(home, ".omp", "agent", "pi-model-sync.json"),
+      piGlobal: resolve(home, ".pi", "agent", "pi-model-sync.json"),
+    };
+  }
+  const probed = probeDualHost(defaultGlobalPathsCache.ompGlobal, defaultGlobalPathsCache.piGlobal);
   return { path: probed.path, stat: probed.exists ? probed.stat : null };
 }
 
@@ -146,36 +94,22 @@ export function getProjectConfigPath(cwd: string): string {
 }
 
 export function resolveActiveLayer(cwd: string): { path: string; layer: "project" | "global" } {
-  const resolved = resolveActiveLayerWithStat(cwd);
-  return { path: resolved.path, layer: resolved.layer };
-}
-
-function resolveActiveLayerWithStat(cwd: string): {
-  path: string;
-  layer: "project" | "global";
-  stat: FileStat | null | undefined;
-} {
   const project = resolveProjectLayer(cwd);
-  if (project.exists) return { path: project.path, layer: "project", stat: project.stat };
-  const global = resolveGlobalLayer(cwd);
-  return { path: global.path, layer: "global", stat: global.stat };
+  return project.exists ? { path: project.path, layer: "project" } : { path: resolveGlobalLayer(cwd).path, layer: "global" };
 }
 
 const layerCache = new Map<string, CachedLayer>();
 const EMPTY_CONFIG: ModelSyncConfig = { profiles: [] };
 const INVALID_CONFIG: ModelSyncConfig = { presets: Object.create(null) as PresetMap };
 
-function layerFailure(path: string, error: string): LayerRead {
-  layerCache.delete(path);
-  return { config: INVALID_CONFIG, error, exists: true, warnings: [] };
-}
-
 export function readLayer(path: string): LayerRead {
   let stat: FileStat | undefined;
   try {
     stat = statFile(path);
   } catch (err) {
-    return layerFailure(path, `Could not inspect config file (${path}): ${err instanceof Error ? err.message : String(err)}`);
+    layerCache.delete(path);
+    const msg = err instanceof Error ? err.message : String(err);
+    return { config: INVALID_CONFIG, error: `Could not inspect config file (${path}): ${msg}`, exists: true, warnings: [] };
   }
   return readLayerWithStat(path, stat ?? null);
 }
@@ -201,7 +135,9 @@ function readLayerWithStat(path: string, stat: FileStat | null): LayerRead {
   try {
     rawText = readFileSync(path, "utf8");
   } catch (err) {
-    return layerFailure(path, `Could not read config file (${path}): ${err instanceof Error ? err.message : String(err)}`);
+    layerCache.delete(path);
+    const msg = err instanceof Error ? err.message : String(err);
+    return { config: INVALID_CONFIG, error: `Could not read config file (${path}): ${msg}`, exists: true, warnings: [] };
   }
   let config: ModelSyncConfig = INVALID_CONFIG;
   let error: string | null = null;
@@ -225,8 +161,9 @@ function readLayerWithStat(path: string, stat: FileStat | null): LayerRead {
 
 export function readConfig(cwd: string, selection?: SessionSelection): EffectiveConfig {
   try {
-    const { path, stat } = resolveActiveLayerWithStat(cwd);
-    const layer = stat !== undefined ? readLayerWithStat(path, stat) : readLayer(path);
+    const project = resolveProjectLayer(cwd);
+    const target = project.exists ? { path: project.path, stat: project.stat } : resolveGlobalLayer(cwd);
+    const layer = target.stat !== undefined ? readLayerWithStat(target.path, target.stat) : readLayer(target.path);
     return layer.error ? { profiles: [], warning: layer.error } : projectActiveProfiles(layer.config, selection);
   } catch {
     return { profiles: [] };
@@ -277,17 +214,13 @@ function globToRegExp(pattern: string): RegExp {
   let re = globCache.get(pattern);
   if (!re) {
     if (globCache.size >= 256) globCache.clear();
-    const escaped = pattern.replace(/\*+|[.+?^${}()|[\]\\]/g, (match) => (match[0] === "*" ? ".*" : `\\${match}`));
-    re = new RegExp(`^${escaped}$`);
+    re = new RegExp(`^${pattern.replace(/\*+|[.+?^${}()|[\]\\]/g, (m) => (m[0] === "*" ? ".*" : `\\${m}`))}$`);
     globCache.set(pattern, re);
   }
   return re;
 }
 
-export function findProfile(
-  config: EffectiveConfig | { profiles: Profile[] },
-  model: CurrentModelRef | undefined,
-): Profile | undefined {
+export function findProfile(config: EffectiveConfig | { profiles: Profile[] }, model: CurrentModelRef | undefined): Profile | undefined {
   if (!model || !model.id || config.profiles.length === 0) return undefined;
   const provider = model.provider.toLowerCase();
   const id = model.id.toLowerCase();
@@ -318,7 +251,7 @@ export function pickSubagentSelector(profile: Profile, agentName: string): strin
 
 export function summarizeSubagents(subagents: Profile["subagents"]): string {
   if (typeof subagents === "string") return subagents;
-  return Object.entries(subagents).map(([agent, selector]) => `${agent}=${selector}`).join(", ");
+  return Object.entries(subagents).map(([a, s]) => `${a}=${s}`).join(", ");
 }
 
 // Null-prototype map keeps `"__proto__"` as an own property instead of mutating Object.prototype.
@@ -331,10 +264,10 @@ export function isNamedConfig(config: ModelSyncConfig): config is { activePreset
 }
 
 export function cloneProfiles(profiles: Profile[]): Profile[] {
-  return profiles.map((profile) => ({
-    main: profile.main,
-    subagents: typeof profile.subagents === "string" ? profile.subagents : cloneSubagentMap(profile.subagents),
-    ...(profile.agentMatch ? { agentMatch: profile.agentMatch } : {}),
+  return profiles.map((p) => ({
+    main: p.main,
+    subagents: typeof p.subagents === "string" ? p.subagents : cloneSubagentMap(p.subagents),
+    ...(p.agentMatch ? { agentMatch: p.agentMatch } : {}),
   }));
 }
 
@@ -349,20 +282,16 @@ export function projectActiveProfiles(config: ModelSyncConfig, selection?: Sessi
   if (selection?.paused) return { profiles: [], warning: "Routing is paused for this session." };
   if (selection?.preset !== undefined && selection.preset !== "") {
     const profiles = getPresetProfiles(config, selection.preset);
-    if (profiles === undefined) {
-      return { profiles: [], warning: `Session preset "${selection.preset}" does not exist; no profiles are active.` };
-    }
-    return { activePreset: selection.preset, profiles };
+    return profiles === undefined
+      ? { profiles: [], warning: `Session preset "${selection.preset}" does not exist; no profiles are active.` }
+      : { activePreset: selection.preset, profiles };
   }
   if (!isNamedConfig(config)) return { activePreset: "default", profiles: config.profiles };
-  if (!config.activePreset) {
-    return { profiles: [], warning: "No active preset is selected; no profiles are active." };
-  }
+  if (!config.activePreset) return { profiles: [], warning: "No active preset is selected; no profiles are active." };
   const profiles = config.presets[config.activePreset];
-  if (!Object.hasOwn(config.presets, config.activePreset) || !profiles) {
-    return { profiles: [], warning: `Active preset "${config.activePreset}" does not exist; no profiles are active.` };
-  }
-  return { activePreset: config.activePreset, profiles };
+  return !Object.hasOwn(config.presets, config.activePreset) || !profiles
+    ? { profiles: [], warning: `Active preset "${config.activePreset}" does not exist; no profiles are active.` }
+    : { activePreset: config.activePreset, profiles };
 }
 
 export function presetNames(config: ModelSyncConfig): string[] {
@@ -384,15 +313,7 @@ export function isValidPresetName(name: string): boolean {
   return name.length > 0 && !/\s/.test(name);
 }
 
-interface ParsedConfig {
-  config: ModelSyncConfig;
-  error: string | null;
-  warnings: string[];
-}
-
-function invalidConfig(error: string): ParsedConfig {
-  return { config: INVALID_CONFIG, error, warnings: [] };
-}
+interface ParsedConfig { config: ModelSyncConfig; error: string | null; warnings: string[] }
 
 function normalizeProfiles(rawProfiles: unknown[], scope: string): { profiles: Profile[]; warnings: string[] } {
   const profiles: Profile[] = [];
@@ -410,32 +331,27 @@ function normalizeProfiles(rawProfiles: unknown[], scope: string): { profiles: P
         warnings.push(`Ignored unknown key "${key}" in ${where}; it will be dropped on the next write.`);
       }
     }
-    const mainRaw = record.main;
-    if (typeof mainRaw !== "string" || !mainRaw.trim()) {
+    if (typeof record.main !== "string" || !record.main.trim()) {
       warnings.push(`Skipped ${where}: "main" must be a non-blank string.`);
       continue;
     }
-    const subRaw = record.subagents;
     let subagents: Profile["subagents"];
-    if (typeof subRaw === "string") {
-      if (!subRaw.trim()) {
+    if (typeof record.subagents === "string") {
+      if (!record.subagents.trim()) {
         warnings.push(`Skipped ${where}: "subagents" must be a non-blank string.`);
         continue;
       }
-      subagents = subRaw.trim();
-    } else if (subRaw && typeof subRaw === "object" && !Array.isArray(subRaw)) {
+      subagents = record.subagents.trim();
+    } else if (record.subagents && typeof record.subagents === "object" && !Array.isArray(record.subagents)) {
       const map: SubagentMap = Object.create(null) as SubagentMap;
-      for (const [key, value] of Object.entries(subRaw)) {
+      for (const [key, value] of Object.entries(record.subagents)) {
         if (typeof value !== "string" || !value.trim()) {
           warnings.push(`Skipped agent entry "${key}" in ${where}: value must be a non-blank string.`);
-          continue;
-        }
-        const agentName = key.trim();
-        if (!agentName) {
+        } else if (!key.trim()) {
           warnings.push(`Skipped a blank agent key in ${where}.`);
-          continue;
+        } else {
+          map[key.trim()] = value.trim();
         }
-        map[agentName] = value.trim();
       }
       if (Object.keys(map).length === 0) {
         warnings.push(`Skipped ${where}: no valid agent entries.`);
@@ -451,47 +367,39 @@ function normalizeProfiles(rawProfiles: unknown[], scope: string): { profiles: P
       if (record.agentMatch === "exact" || record.agentMatch === "case-insensitive") agentMatch = record.agentMatch;
       else warnings.push(`Ignored "agentMatch" in ${where}: use "exact" or "case-insensitive".`);
     }
-    profiles.push(agentMatch === undefined ? { main: mainRaw.trim(), subagents } : { main: mainRaw.trim(), subagents, agentMatch });
+    const main = record.main.trim();
+    profiles.push(agentMatch === undefined ? { main, subagents } : { main, subagents, agentMatch });
   }
   return { profiles, warnings };
 }
 
-function unknownRootWarnings(record: Record<string, unknown>, allowedA: string, allowedB?: string): string[] {
-  return Object.keys(record)
-    .filter((key) => key !== allowedA && key !== allowedB)
-    .map((key) => `Ignored unknown config key "${key}"; it will be dropped on the next write.`);
-}
-
 function parseConfig(raw: unknown): ParsedConfig {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return invalidConfig("Config root must be a JSON object.");
-  }
+  const fail = (error: string): ParsedConfig => ({ config: INVALID_CONFIG, error, warnings: [] });
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return fail("Config root must be a JSON object.");
   const record = raw as Record<string, unknown>;
   const hasProfiles = Object.hasOwn(record, "profiles");
   const hasPresets = Object.hasOwn(record, "presets");
   const hasActive = Object.hasOwn(record, "activePreset");
-  if (hasProfiles && (hasPresets || hasActive)) {
-    return invalidConfig('Config cannot mix "profiles" with "presets" or "activePreset".');
-  }
+  if (hasProfiles && (hasPresets || hasActive)) return fail('Config cannot mix "profiles" with "presets" or "activePreset".');
   if (hasPresets || hasActive) {
-    if (!hasPresets) return invalidConfig('A config with "activePreset" must also define a "presets" object.');
+    if (!hasPresets) return fail('A config with "activePreset" must also define a "presets" object.');
     if (!record.presets || typeof record.presets !== "object" || Array.isArray(record.presets)) {
-      return invalidConfig('"presets" must be an object mapping preset names to profile arrays.');
+      return fail('"presets" must be an object mapping preset names to profile arrays.');
     }
     let activePreset: string | undefined;
-    if (hasActive) {
-      const rawActive = record.activePreset;
-      if (rawActive === null || (typeof rawActive === "string" && !rawActive.trim())) activePreset = undefined;
-      else if (typeof rawActive === "string") activePreset = rawActive.trim();
-      else return invalidConfig('"activePreset" must be a string or null when present.');
+    if (hasActive && record.activePreset !== null) {
+      if (typeof record.activePreset !== "string") return fail('"activePreset" must be a string or null when present.');
+      if (record.activePreset.trim()) activePreset = record.activePreset.trim();
     }
     const presets: PresetMap = Object.create(null) as PresetMap;
-    const warnings = unknownRootWarnings(record, "presets", "activePreset");
+    const warnings = Object.keys(record)
+      .filter((k) => k !== "presets" && k !== "activePreset")
+      .map((k) => `Ignored unknown config key "${k}"; it will be dropped on the next write.`);
     for (const [rawName, rawProfiles] of Object.entries(record.presets as Record<string, unknown>)) {
       const name = rawName.trim();
-      if (!isValidPresetName(name)) return invalidConfig(`Invalid preset name "${rawName}": preset names must be single tokens.`);
-      if (Object.hasOwn(presets, name)) return invalidConfig(`Duplicate preset name "${name}" after trimming.`);
-      if (!Array.isArray(rawProfiles)) return invalidConfig(`Preset "${name}" must be an array of profiles.`);
+      if (!isValidPresetName(name)) return fail(`Invalid preset name "${rawName}": preset names must be single tokens.`);
+      if (Object.hasOwn(presets, name)) return fail(`Duplicate preset name "${name}" after trimming.`);
+      if (!Array.isArray(rawProfiles)) return fail(`Preset "${name}" must be an array of profiles.`);
       const normalized = normalizeProfiles(rawProfiles, `preset "${name}"`);
       presets[name] = normalized.profiles;
       warnings.push(...normalized.warnings);
@@ -499,14 +407,14 @@ function parseConfig(raw: unknown): ParsedConfig {
     return { config: activePreset === undefined ? { presets } : { activePreset, presets }, error: null, warnings };
   }
   if (!hasProfiles) {
-    if (Object.keys(record).length === 0) return { config: { profiles: [] }, error: null, warnings: [] };
-    return invalidConfig(`Config must define "profiles" or "presets". Unknown keys: ${Object.keys(record).join(", ")}.`);
+    return Object.keys(record).length === 0
+      ? { config: { profiles: [] }, error: null, warnings: [] }
+      : fail(`Config must define "profiles" or "presets". Unknown keys: ${Object.keys(record).join(", ")}.`);
   }
-  if (!Array.isArray(record.profiles)) return invalidConfig('"profiles" must be an array of profiles.');
+  if (!Array.isArray(record.profiles)) return fail('"profiles" must be an array of profiles.');
   const normalized = normalizeProfiles(record.profiles, "the legacy profile list");
-  return {
-    config: { profiles: normalized.profiles },
-    error: null,
-    warnings: [...unknownRootWarnings(record, "profiles"), ...normalized.warnings],
-  };
+  const rootWarnings = Object.keys(record)
+    .filter((k) => k !== "profiles")
+    .map((k) => `Ignored unknown config key "${k}"; it will be dropped on the next write.`);
+  return { config: { profiles: normalized.profiles }, error: null, warnings: [...rootWarnings, ...normalized.warnings] };
 }
